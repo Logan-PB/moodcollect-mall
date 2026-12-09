@@ -46,6 +46,48 @@ async function copyText(t) {
   catch (e) { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); toast('복사했어요'); } catch (x) { toast('복사하지 못했어요. 길게 눌러 직접 복사해 주세요'); } a.remove(); }
 }
 
+/* ---------- file helper ---------- */
+async function readBizFile(file) {
+  if (!file) return null;
+  const okType = /^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/.test(file.type);
+  if (!okType) throw new Error('사업자등록증은 사진(JPG·PNG) 또는 PDF로 올려 주세요');
+  const toB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(new Error('파일을 읽지 못했어요')); r.readAsDataURL(blob); });
+  if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.86));
+      if (blob) return { name: file.name.replace(/\.\w+$/, '') + '.jpg', type: 'image/jpeg', data: await toB64(blob) };
+    } catch (e) { /* fall through to raw */ }
+  }
+  if (file.size > 5 * 1024 * 1024) throw new Error('파일이 너무 커요. 5MB 이하로 올려 주세요');
+  return { name: file.name, type: file.type, data: await toB64(file) };
+}
+function fileField(id, label, hint) {
+  return `<div class="f" style="display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:700;color:var(--sub)">${label}
+    <label style="display:flex;align-items:center;gap:10px;border:1.5px dashed var(--line);background:#fff;border-radius:10px;padding:11px 12px;cursor:pointer;font-weight:500;color:var(--ink)">
+      <span style="font-size:20px">📎</span><span id="${id}_nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px">${hint}</span><span class="btn sec sm">파일 선택</span>
+      <input type="file" id="${id}" accept="image/*,application/pdf" hidden></label></div>`;
+}
+function bindFileField(root, id) {
+  const i = $('#' + id, root); i.onchange = () => { $('#' + id + '_nm', root).textContent = i.files[0] ? `${i.files[0].name} (${Math.max(1, Math.round(i.files[0].size / 1024))}KB)` : '선택된 파일 없음'; };
+}
+async function viewBizFile(uid) {
+  try {
+    const j = await api('adminFile', { id: uid });
+    const bytes = Uint8Array.from(atob(j.data), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: j.type }));
+    const isImg = /^image\//.test(j.type) && !/hei[cf]/.test(j.type);
+    openModal(`<div class="row" style="margin-bottom:10px"><h2>사업자등록증</h2><span class="sp"></span><span class="muted" style="font-size:12px">${esc(j.name)}</span></div>
+      ${isImg ? `<img src="${url}" alt="사업자등록증" style="width:100%;border-radius:10px;border:1px solid var(--line)">` : `<div class="note bl">PDF·HEIC 파일은 새 창에서 열어 주세요.</div>`}
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><a class="btn sec" href="${url}" target="_blank" rel="noopener">새 창에서 열기</a><a class="btn sec" href="${esc(j.url)}" target="_blank" rel="noopener">구글 드라이브</a><button class="btn" id="mx">닫기</button></div>`, m => { $('#mx', m).onclick = () => { URL.revokeObjectURL(url); closeModal(); }; });
+  } catch (e) { if (e.message !== '__auth') toast(e.message); }
+}
+
 /* ---------- API ---------- */
 async function api(action, data = {}, opt = {}) {
   if (!API) throw new Error('서버 주소가 아직 연결되지 않았어요 (config.js)');
@@ -162,6 +204,8 @@ async function signupModal() {
         <label class="f">연락처<input id="s_ph" type="tel" placeholder="010-0000-0000" autocomplete="tel"></label>
       </div>
       <label class="f">이메일 <span class="muted" style="font-weight:400">(선택)</span><input id="s_em" type="email" autocomplete="email"></label>
+      <label class="f">세금계산서 받을 이메일 <span class="muted" style="font-weight:400" id="s_ivh">(지점은 선택)</span><input id="s_iv" type="email" placeholder="예: tax@moodcollect.com"></label>
+      ${fileField('s_bz', '사업자등록증 <span class="muted" style="font-weight:400" id="s_bzh">(지점은 선택)</span>', '사진 또는 PDF (5MB 이하)')}
       <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;color:var(--sub)">소속
         <div class="chips" id="s_org"><span class="chip on" data-v="BRANCH">지점</span><span class="chip" data-v="HQ">무드컬렉트 본사</span></div>
       </div>
@@ -170,12 +214,13 @@ async function signupModal() {
       </label>
       <label class="f" id="s_bnw" ${br.length ? 'hidden' : ''}>지점명<input id="s_bn" placeholder="예: 성수점"></label>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;color:var(--sub);line-height:1.5"><input type="checkbox" id="s_ag" style="margin-top:3px">
-        <span>입력한 이름·연락처·이메일은 시오레와의 거래(발주·정산) 관리와 연락 목적으로만 사용되는 것에 동의해요.</span></label>
+        <span>입력한 이름·연락처·이메일과 사업자등록증은 시오레와의 거래(발주·정산·세금계산서 발행) 관리와 연락 목적으로만 사용되는 것에 동의해요.</span></label>
       <div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn sec" id="mx">닫기</button><button class="btn" type="submit">가입 신청</button></div>
     </form>`, m => {
     let org = 'BRANCH';
     if (!br.length) $('#s_br', m).value = '__etc';
-    $('#s_org', m).onclick = e => { const c = e.target.closest('.chip'); if (!c) return; org = c.dataset.v; $$('#s_org .chip', m).forEach(x => x.classList.toggle('on', x === c)); $('#s_brw', m).hidden = org === 'HQ' || !br.length; $('#s_bnw', m).hidden = org === 'HQ' || $('#s_br', m).value !== '__etc'; };
+    $('#s_org', m).onclick = e => { const c = e.target.closest('.chip'); if (!c) return; org = c.dataset.v; $$('#s_org .chip', m).forEach(x => x.classList.toggle('on', x === c)); $('#s_brw', m).hidden = org === 'HQ' || !br.length; $('#s_bnw', m).hidden = org === 'HQ' || $('#s_br', m).value !== '__etc'; $('#s_ivh', m).textContent = org === 'HQ' ? '(필수)' : '(지점은 선택)'; $('#s_bzh', m).textContent = org === 'HQ' ? '(필수)' : '(지점은 선택)'; };
+    bindFileField(m, 's_bz');
     $('#s_br', m).onchange = () => { $('#s_bnw', m).hidden = $('#s_br', m).value !== '__etc'; };
     $('#mx', m).onclick = closeModal;
     $('#sf', m).onsubmit = async e => {
@@ -185,10 +230,14 @@ async function signupModal() {
       if ($('#s_pw', m).value.length < 8 || !/[A-Za-z]/.test($('#s_pw', m).value) || !/\d/.test($('#s_pw', m).value)) return toast('비밀번호는 영문과 숫자를 섞어 8자 이상으로 정해 주세요');
       if ($('#s_pw', m).value !== $('#s_pw2', m).value) return toast('비밀번호 확인이 일치하지 않아요');
       if (!v('s_nm') || !v('s_ph')) return toast('이름과 연락처를 입력해 주세요');
+      if (v('s_iv') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v('s_iv'))) return toast('계산서 받을 이메일 형식을 확인해 주세요');
+      if (org === 'HQ' && !v('s_iv')) return toast('본사 담당자는 계산서 받을 이메일을 입력해 주세요');
+      if (org === 'HQ' && !$('#s_bz', m).files[0]) return toast('본사 담당자는 사업자등록증을 첨부해 주세요');
       if (!$('#s_ag', m).checked) return toast('정보 이용 동의에 체크해 주세요');
       const sel = $('#s_br', m).value;
       try {
-        await api('signup', { id: v('s_id').toLowerCase(), pw: $('#s_pw', m).value, name: v('s_nm'), phone: v('s_ph'), email: v('s_em'), orgType: org,
+        busy(true); let bizFile = null; try { bizFile = await readBizFile($('#s_bz', m).files[0]); } finally { busy(false); }
+        await api('signup', { id: v('s_id').toLowerCase(), pw: $('#s_pw', m).value, name: v('s_nm'), phone: v('s_ph'), email: v('s_em'), invoiceEmail: v('s_iv'), bizFile, orgType: org,
           branchId: org === 'HQ' || sel === '__etc' ? '' : sel, branchName: org === 'HQ' ? '' : (sel === '__etc' ? v('s_bn') : '') });
         openModal(`<div style="text-align:center;padding:10px 4px"><div style="font-size:40px">🎉</div><h2 style="margin:8px 0">가입 신청을 보냈어요</h2>
           <p class="sub" style="font-size:13px">시오레 담당자가 승인하면 같은 아이디·비밀번호로 로그인할 수 있어요.<br>승인 전에 로그인하면 대기 화면이 보여요.</p>
@@ -285,7 +334,7 @@ function branchStats(bid) {
   const ss = S.sales.filter(s => s.branchId === bid);
   const cm = ym();
   return {
-    orderedThisMonth: os.filter(o => monthOf(o.createdAt) === cm).reduce((a, o) => a + Number(o.qty || 0), 0),
+    orderedThisMonth: os.filter(o => monthOf(o.createdAt) === cm && !String(o.orderId).startsWith('S')).reduce((a, o) => a + Number(o.qty || 0), 0),
     shippedTotal: shipped.reduce((a, o) => a + Number(o.qty || 0), 0),
     shippedThisMonth: shipped.filter(o => monthOf(o.shipDate || o.updatedAt) === cm).reduce((a, o) => a + Number(o.qty || 0), 0),
     soldTotal: ss.reduce((a, s) => a + Number(s.qty || 0), 0),
@@ -302,6 +351,22 @@ function branchTable(list) {
     ${list.map(b => { const s = branchStats(b.id); const stock = s.shippedTotal - s.soldTotal; return `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="n" data-l="이번 달 발주">${won(s.orderedThisMonth)}</td><td class="n" data-l="출고 누계">${won(s.shippedTotal)}</td><td class="n" data-l="판매 누계">${won(s.soldTotal)}</td><td class="n" data-l="예상 재고"><b style="color:${stock < 5 ? 'var(--bad)' : 'inherit'}">${won(stock)}</b></td><td data-l="최근 판매 입력">${s.lastSales ? `${esc(s.lastSales.month)} ${pill(s.lastSales.status)}` : '<span class="muted">없음</span>'}</td></tr>`; }).join('')}
   </tbody></table></div>`;
 }
+function stockOf(bid) {
+  const st = {};
+  S.orders.filter(o => o.branchId === bid && SHIPPED.includes(o.status)).forEach(o => Object.entries(o.items || {}).forEach(([k, q]) => st[k] = (st[k] || 0) + Number(q || 0)));
+  S.sales.filter(x => x.branchId === bid).forEach(x => Object.entries(x.items || {}).forEach(([k, q]) => st[k] = (st[k] || 0) - Number(q || 0)));
+  return st;
+}
+function stockTable(list) {
+  const ps = products();
+  if (!list.length || !ps.length) return '<div class="empty">표시할 재고가 없어요</div>';
+  const short = n => esc(String(n).replace(/^NMN /, '').replace(/^데일리 릴리프 /, ''));
+  const note = '<p class="muted" style="font-size:11.5px;margin-top:6px">출고(배송) 누계 − 판매 입력 누계 기준 예상 재고예요. 빨간 숫자는 판매가 입고보다 많다는 뜻이라 확인이 필요해요.</p>';
+  if (list.length === 1) { const st = stockOf(list[0].id); return `<div class="tbl-wrap"><table><thead><tr><th>제품 (${esc(list[0].name)})</th><th class="n">예상 재고</th></tr></thead><tbody>${ps.map(p => { const v = st[p.sku] || 0; return `<tr><td><div class="sku"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}"></span>${esc(p.name)}</div></td><td class="n" style="${v < 0 ? 'color:var(--bad);font-weight:700' : ''}">${won(v)}</td></tr>`; }).join('')}</tbody></table></div>${note}`; }
+  return `<div class="tbl-wrap"><table><thead><tr><th>지점</th>${ps.map(p => `<th class="n" title="${esc(p.name)}"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}" style="display:inline-block;margin-right:4px"></span>${short(p.name)}</th>`).join('')}<th class="n">합계</th></tr></thead><tbody>
+    ${list.map(b => { const st = stockOf(b.id); const tot = ps.reduce((a, p) => a + (st[p.sku] || 0), 0); return `<tr><td style="white-space:nowrap"><b>${esc(b.name)}</b></td>${ps.map(p => { const v = st[p.sku] || 0; return `<td class="n" style="${v < 0 ? 'color:var(--bad);font-weight:700' : v === 0 ? 'color:var(--mute)' : ''}">${won(v)}</td>`; }).join('')}<td class="n"><b>${won(tot)}</b></td></tr>`; }).join('')}
+  </tbody></table></div>${note}`;
+}
 function ordersTable(list, opt = {}) {
   if (!list.length) return `<div class="empty">${opt.empty || '발주 내역이 없어요'}</div>`;
   return `<div class="tbl-wrap"><table class="resp"><thead><tr><th>주문일</th><th>지점</th><th>품목</th><th class="n">수량</th><th class="n">금액</th><th>희망일</th><th>상태</th><th>송장</th>${opt.cancel ? '<th></th>' : ''}</tr></thead><tbody>
@@ -316,7 +381,7 @@ function ordersTable(list, opt = {}) {
 function partnerHome() {
   const cm = ym();
   const mine = S.orders.filter(o => o.status !== '취소');
-  const monthQty = mine.filter(o => monthOf(o.createdAt) === cm && o.status !== '반려').reduce((a, o) => a + Number(o.qty || 0), 0);
+  const monthQty = mine.filter(o => monthOf(o.createdAt) === cm && o.status !== '반려' && !String(o.orderId).startsWith('S')).reduce((a, o) => a + Number(o.qty || 0), 0);
   const open = mine.filter(o => OPEN.includes(o.status)).length;
   const pm = prevMonth();
   const salesPrev = S.sales.filter(s => s.month === pm);
@@ -333,6 +398,7 @@ function partnerHome() {
   </div>
   <div class="row" style="margin-bottom:14px"><button class="btn lg" data-goto="order">＋ 발주하기</button><button class="btn sec lg" data-goto="sales">월 판매 입력</button></div>
   ${isAll() ? `<div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">지점별 현황</h2>${branchTable(myBranches)}</div>` : ''}
+  <div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">제품별 예상 재고</h2>${stockTable(myBranches)}</div>
   <div class="card"><div class="row" style="margin-bottom:8px"><h2>최근 발주</h2><span class="sp"></span><button class="btn sec sm" data-goto="orders">전체 보기</button></div>${ordersTable(S.orders.slice(0, 5))}</div>`;
 }
 
@@ -399,7 +465,7 @@ function bindOrders() {
 
 function salesView() {
   const myBr = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
-  if (!S.f.sm) S.f.sm = new Date().getDate() <= 15 ? prevMonth() : ym();
+  if (!S.f.sm) S.f.sm = new Date().getDate() <= 20 ? prevMonth() : ym();
   if (!S.f.sbr || !myBr.find(b => b.id === S.f.sbr)) S.f.sbr = (myBr[0] || {}).id;
   const rec = S.sales.find(s => s.month === S.f.sm && s.branchId === S.f.sbr);
   const locked = rec && rec.status === '확정';
@@ -443,7 +509,7 @@ function settleView() {
   const myBr = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
   const months = [...new Set(S.sales.map(s => s.month))].sort().reverse();
   const bank = setting('bank');
-  return `<div class="head"><div><div class="eyebrow">SETTLEMENT</div><h1>정산 · 입금</h1><p>${esc(setting('terms_close'))} · ${esc(setting('terms_pay'))}</p></div></div>
+  return `<div class="head"><div><div class="eyebrow">SETTLEMENT</div><h1>정산 · 입금</h1><p>${esc(setting('terms_close'))} · ${esc(setting('terms_invoice'))} · ${esc(setting('terms_pay'))}</p></div></div>
   ${bank ? `<div class="note bl" style="margin-bottom:14px">입금 계좌: <b>${esc(bank)}</b></div>` : ''}
   <div class="grid g2" style="margin-bottom:14px">
     <div class="card"><h2 style="margin-bottom:8px">월별 정산</h2>
@@ -484,7 +550,7 @@ function infoView() {
   <div class="grid g2">
     <div class="card"><h2 style="margin-bottom:10px">정산 기준</h2>
       <div class="grid" style="gap:8px;font-size:13.5px">
-        ${[['월 마감', setting('terms_close')], ['판매 입력', setting('terms_settle')], ['입금', setting('terms_pay')], ['입금 계좌', setting('bank')], ['시오레 담당', setting('contact')]].filter(x => x[1]).map(([k, v]) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div style="width:84px;flex:none;color:var(--sub);font-weight:700;font-size:12.5px">${k}</div><div>${esc(v)}</div></div>`).join('')}
+        ${[['월 마감', setting('terms_close')], ['판매 입력', setting('terms_settle')], ['계산서', setting('terms_invoice')], ['입금', setting('terms_pay')], ['입금 계좌', setting('bank')], ['시오레 담당', setting('contact')]].filter(x => x[1]).map(([k, v]) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div style="width:84px;flex:none;color:var(--sub);font-weight:700;font-size:12.5px">${k}</div><div>${esc(v)}</div></div>`).join('')}
       </div></div>
     <div class="card"><h2 style="margin-bottom:8px">공급 제품</h2><div class="tbl-wrap"><table><thead><tr><th>제품</th><th class="n">공급가</th><th class="n">권장 소비자가</th></tr></thead><tbody>
       ${ps.map(p => `<tr><td><div class="sku"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}"></span>${esc(p.name)}</div></td><td class="n">${p.supply ? '₩' + won(p.supply) : '<span class="muted">협의 중</span>'}</td><td class="n">${p.rrp ? '₩' + won(p.rrp) : '-'}</td></tr>`).join('')}
@@ -498,6 +564,8 @@ function meView() {
   <div class="grid g2">
     <div class="card"><h2 style="margin-bottom:10px">연락처</h2><form id="mf" class="grid" style="gap:10px">
       <label class="f">이름<input id="m_n" value="${esc(me.name)}"></label><label class="f">연락처<input id="m_p" type="tel" value="${esc(me.phone)}"></label><label class="f">이메일<input id="m_e" type="email" value="${esc(me.email)}"></label>
+      <label class="f">세금계산서 받을 이메일<input id="m_iv" type="email" value="${esc(me.invoiceEmail || '')}"></label>
+      ${isAdmin() ? '' : fileField('m_bz', `사업자등록증 ${me.hasBiz ? '<span class="pill p-ok">첨부됨</span>' : '<span class="pill p-gray">미첨부</span>'}`, me.hasBiz ? '새 파일을 고르면 교체돼요' : '사진 또는 PDF (5MB 이하)')}
       <div><button class="btn">저장</button></div></form></div>
     <div class="card"><h2 style="margin-bottom:10px">비밀번호 변경</h2><form id="cf" class="grid" style="gap:10px">
       <label class="f">현재 비밀번호<input type="password" id="c_o" autocomplete="current-password"></label>
@@ -507,7 +575,13 @@ function meView() {
   </div>`;
 }
 function bindMe() {
-  $('#mf').onsubmit = async e => { e.preventDefault(); await act('updateProfile', { name: $('#m_n').value.trim(), phone: $('#m_p').value.trim(), email: $('#m_e').value.trim() }, '저장했어요'); };
+  $('#m_bz') && bindFileField(document, 'm_bz');
+  $('#mf').onsubmit = async e => {
+    e.preventDefault();
+    let bizFile = null;
+    try { busy(true); bizFile = $('#m_bz') ? await readBizFile($('#m_bz').files[0]) : null; } catch (err) { busy(false); return toast(err.message); } finally { busy(false); }
+    await act('updateProfile', { name: $('#m_n').value.trim(), phone: $('#m_p').value.trim(), email: $('#m_e').value.trim(), invoiceEmail: $('#m_iv').value.trim(), bizFile }, '저장했어요');
+  };
   $('#cf').onsubmit = async e => {
     e.preventDefault();
     if ($('#c_n').value !== $('#c_n2').value) return toast('새 비밀번호 확인이 일치하지 않아요');
@@ -531,6 +605,7 @@ function adminHome() {
     <div class="card kpi ok" data-goto="apay" style="cursor:pointer"><div class="l">입금 확인 대기</div><div class="v">${waitP.length}건</div><div class="s">₩${won(waitP.reduce((a, p) => a + Number(p.amount || 0), 0))}</div></div>
   </div>
   <div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">지점별 현황</h2>${branchTable(branches())}</div>
+  <div class="card" style="margin-bottom:14px"><div class="row" style="margin-bottom:8px"><h2>제품별 예상 재고</h2><span class="sp"></span><button class="btn sec sm" data-goto="aorders">출고 등록</button></div>${stockTable(branches())}</div>
   <div class="card"><div class="row" style="margin-bottom:8px"><h2>최근 발주</h2><span class="sp"></span><button class="btn sec sm" data-goto="aorders">발주 처리</button></div>${ordersTable(S.orders.slice(0, 6))}</div>`;
 }
 
@@ -538,7 +613,8 @@ function adminOrders() {
   const f = S.f.aof || 'wait';
   const list = S.orders.filter(o => f === 'all' || (f === 'wait' ? o.status === '접수대기' : f === 'prog' ? ['승인', '출고완료'].includes(o.status) : f === 'done' ? o.status === '배송완료' : ['취소', '반려'].includes(o.status)));
   const cnt = k => S.orders.filter(o => k === 'wait' ? o.status === '접수대기' : ['승인', '출고완료'].includes(o.status)).length;
-  return `<div class="head"><div><div class="eyebrow">ORDER DESK</div><h1>발주 처리</h1><p>승인 → [수기발주 복사]로 슬랙 등록 → 출고 처리(송장) → 배송완료 순서예요.</p></div>
+  return `<div class="head"><div><div class="eyebrow">ORDER DESK</div><h1>발주 처리</h1><p>승인하면 슬랙으로 수기주문 요약이 가요 → 수기주문 등록 → 출고 처리(송장) → 배송완료 순서예요.</p></div>
+    <button class="btn br" id="shipNew">＋ 출고 등록 (초도·직접)</button></div><div class="row" style="justify-content:flex-end;margin:-4px 0 12px">
     <div class="chips" id="aof">${[['wait', `접수대기 ${cnt('wait')}`], ['prog', `진행 중 ${cnt('prog')}`], ['done', '배송완료'], ['x', '취소·반려'], ['all', '전체']].map(([k, l]) => `<span class="chip ${f === k ? 'on' : ''}" data-v="${k}">${l}</span>`).join('')}</div></div>
   ${!list.length ? '<div class="card"><div class="empty">해당하는 발주가 없어요</div></div>' : `<div class="grid" style="gap:12px">${list.map(o => `
     <div class="card"><div class="row" style="margin-bottom:8px"><b style="font-size:15px">${esc(o.branchName)}</b>${pill(o.status)}${o.manualDone ? '<span class="pill p-ok">수기발주 등록됨</span>' : (o.status === '승인' ? '<span class="pill p-wait">수기발주 미등록</span>' : '')}<span class="sp"></span><span class="muted" style="font-size:12px">${fmtDT(o.createdAt)} · ${esc(o.userName)} · ${esc(o.orderId)}</span></div>
@@ -553,7 +629,27 @@ function adminOrders() {
         ${['반려', '취소', '배송완료'].includes(o.status) ? `<button class="btn sec sm" data-oa="되돌리기" data-id="${esc(o.orderId)}">상태 되돌리기</button>` : ''}
       </div></div>`).join('')}</div>`}`;
 }
+function shipModal() {
+  const ps = products(), bs = branches();
+  if (!bs.length) return toast('거래 설정에서 지점을 먼저 등록해 주세요');
+  openModal(`<div class="eyebrow">SHIPMENT</div><h2 style="margin:4px 0 6px">출고 등록</h2>
+    <p class="sub" style="font-size:12.5px;margin-bottom:12px">발주 없이 시오레가 직접 보낸 수량(초도 입고 등)을 지점 재고에 넣어요. 바로 <b>배송완료</b>로 기록돼요.</p>
+    <div class="grid g2" style="gap:10px"><label class="f">지점<select id="sh_b">${bs.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select></label><label class="f">입고일<input type="date" id="sh_d" value="${ymd()}"></label></div>
+    <div class="plist" style="margin-top:12px">${ps.map(p => `<div class="prow" style="padding:8px 12px"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}"></span><div class="pn"><b style="font-size:13px">${esc(p.name)}</b><span>${esc(p.vol || '')}</span></div><input inputmode="numeric" data-sh="${esc(p.sku)}" placeholder="0" style="width:80px;text-align:right"></div>`).join('')}</div>
+    <label class="f" style="margin-top:10px">메모<input id="sh_m" value="초도 입고"></label>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn sec" id="mx">닫기</button><button class="btn br" id="mo">출고 등록</button></div>`, m => {
+    $$('[data-sh]', m).forEach(i => i.oninput = () => i.value = i.value.replace(/\D/g, ''));
+    $('#mx', m).onclick = closeModal;
+    $('#mo', m).onclick = async () => {
+      const items = {}; $$('[data-sh]', m).forEach(i => { const v = Number(i.value) || 0; if (v) items[i.dataset.sh] = v; });
+      if (!Object.keys(items).length) return toast('수량을 1개 이상 넣어 주세요');
+      const v = { branchId: $('#sh_b', m).value, shipDate: $('#sh_d', m).value, memo: $('#sh_m', m).value.trim(), items };
+      closeModal(); await act('adminShip', v, `${brName(v.branchId)} 출고를 등록했어요`);
+    };
+  });
+}
 function bindAdminOrders() {
+  $('#shipNew').onclick = shipModal;
   $('#aof').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.aof = c.dataset.v; render(); };
   $$('[data-oa]').forEach(b => b.onclick = () => {
     const id = b.dataset.id, a = b.dataset.oa, o = S.orders.find(x => x.orderId === id);
@@ -593,28 +689,47 @@ function manualModal(o) {
 }
 
 function adminSettle() {
-  if (!S.f.asm) S.f.asm = new Date().getDate() <= 15 ? prevMonth() : ym();
+  if (!S.f.asm) S.f.asm = new Date().getDate() <= 20 ? prevMonth() : ym();
   const m = S.f.asm;
   const rows = branches().map(b => ({ b, s: S.sales.find(x => x.month === m && x.branchId === b.id) }));
   S.sales.filter(x => x.month === m && !branches().some(b => b.id === x.branchId)).forEach(s => rows.push({ b: { id: s.branchId, name: s.branchName }, s }));
   const total = rows.reduce((a, r) => a + (r.s ? Number(r.s.status === '확정' ? (r.s.confirmedAmount || r.s.amount) : r.s.amount) : 0), 0);
   const paid = S.payments.filter(p => p.month === m && p.status === '확인').reduce((a, p) => a + Number(p.amount || 0), 0);
-  return `<div class="head"><div><div class="eyebrow">MONTHLY CLOSE</div><h1>월 정산</h1><p>파트너가 입력한 판매 수량을 확인하고 금액을 확정해요. 확정하면 파트너는 수정할 수 없어요.</p></div>
-    <label class="f" style="width:170px">정산 월<input type="month" id="asm" value="${esc(m)}"></label></div>
+  return `<div class="head"><div><div class="eyebrow">MONTHLY CLOSE</div><h1>월 정산</h1><p>${esc(setting('terms_close'))} → ${esc(setting('terms_settle'))} → 확정 → ${esc(setting('terms_invoice'))} → ${esc(setting('terms_pay'))}</p></div>
+    <div class="row" style="align-items:flex-end"><label class="f" style="width:170px">정산 월<input type="month" id="asm" value="${esc(m)}"></label><button class="btn bl" id="csv">정산표 엑셀 받기</button></div></div>
   <div class="grid g3" style="margin-bottom:14px">
     <div class="card kpi br"><div class="l">${m} 정산 합계</div><div class="v">₩${won(total)}</div></div>
     <div class="card kpi ok"><div class="l">확인된 입금</div><div class="v">₩${won(paid)}</div></div>
     <div class="card kpi wa"><div class="l">미수</div><div class="v">₩${won(Math.max(0, total - paid))}</div></div>
   </div>
-  <div class="card"><div class="tbl-wrap"><table class="resp"><thead><tr><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">자동 계산</th><th class="n">확정 금액</th><th>상태</th><th></th></tr></thead><tbody>
-    ${rows.map(({ b, s }) => !s ? `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="full" data-l="품목"><span class="muted">아직 입력 안 함</span></td><td class="n" data-l="판매 수량">-</td><td class="n" data-l="자동 계산">-</td><td class="n" data-l="확정 금액">-</td><td data-l="상태"><span class="pill p-gray">미입력</span></td><td></td></tr>`
+  <div class="card"><div class="tbl-wrap"><table class="resp"><thead><tr><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">자동 계산</th><th class="n">확정 금액</th><th>상태</th><th>계산서 발행일</th><th></th></tr></thead><tbody>
+    ${rows.map(({ b, s }) => !s ? `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="full" data-l="품목"><span class="muted">아직 입력 안 함</span></td><td class="n" data-l="판매 수량">-</td><td class="n" data-l="자동 계산">-</td><td class="n" data-l="확정 금액">-</td><td data-l="상태"><span class="pill p-gray">미입력</span></td><td></td><td></td></tr>`
       : `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="full" data-l="품목">${itemsLine(s.items) || '<span class="muted">판매 없음</span>'}${s.note ? `<div class="muted" style="font-size:12px">메모: ${esc(s.note)}</div>` : ''}</td><td class="n" data-l="판매 수량">${won(s.qty)}</td><td class="n" data-l="자동 계산">₩${won(s.amount)}</td>
         <td class="n" data-l="확정 금액">${s.status === '확정' ? `<b>₩${won(s.confirmedAmount || s.amount)}</b>` : `<input inputmode="numeric" data-camt="${esc(s.key)}" value="${s.amount || ''}" style="width:120px;text-align:right">`}</td><td data-l="상태">${pill(s.status)}</td>
-        <td data-l=""><button class="btn ${s.status === '확정' ? 'sec' : ''} sm" data-conf="${esc(s.key)}" data-op="${s.status === '확정' ? 'reopen' : 'confirm'}">${s.status === '확정' ? '확정 취소' : '확정'}</button></td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">지점이 없어요</div></td></tr>'}
+        <td data-l="계산서 발행일">${s.status === '확정' ? `<div class="row" style="gap:6px;flex-wrap:nowrap"><input type="date" data-inv="${esc(s.key)}" value="${esc(String(s.invoiceAt || '').slice(0, 10))}" style="width:150px"><button class="btn sec sm" data-invs="${esc(s.key)}">저장</button></div>` : '<span class="muted">확정 후</span>'}</td>
+        <td data-l=""><button class="btn ${s.status === '확정' ? 'sec' : ''} sm" data-conf="${esc(s.key)}" data-op="${s.status === '확정' ? 'reopen' : 'confirm'}">${s.status === '확정' ? '확정 취소' : '확정'}</button></td></tr>`).join('') || '<tr><td colspan="8"><div class="empty">지점이 없어요</div></td></tr>'}
   </tbody></table></div></div>`;
+}
+function settleCsv(m) {
+  const incl = setting('price_vat') === 'incl';
+  const split = amt => { amt = Math.round(Number(amt) || 0); if (incl) { const sup = Math.round(amt / 1.1); return [sup, amt - sup, amt]; } const vat = Math.round(amt * 0.1); return [amt, vat, amt + vat]; };
+  const rows = [['정산월', '지점', '제품', '용량', '판매수량', `공급가(${incl ? '부가세 포함' : '부가세 별도'})`, '공급가액', '세액', '합계금액', '상태', '계산서 발행일']];
+  let G = [0, 0, 0, 0];
+  S.sales.filter(x => x.month === m).sort((a, b) => String(a.branchName).localeCompare(String(b.branchName))).forEach(s => {
+    Object.entries(s.items || {}).filter(([, q]) => q > 0).forEach(([k, q]) => { const p = prod(k); const [a, v, t] = split(q * (Number(p.supply) || 0)); rows.push([m, s.branchName, p.name, p.vol || '', q, p.supply || '', a, v, t, s.status, s.invoiceAt || '']); });
+    const base = s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount; const [a, v, t] = split(base);
+    rows.push([m, s.branchName + ' 합계', '', '', s.qty, '', a, v, t, s.status, s.invoiceAt || '']);
+    G = [G[0] + Number(s.qty || 0), G[1] + a, G[2] + v, G[3] + t];
+  });
+  rows.push([m, '전체 합계', '', '', G[0], '', G[1], G[2], G[3], '', '']);
+  const csv = '\ufeff' + rows.map(r => r.map(c => { c = String(c == null ? '' : c); return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `무드컬렉트_정산표_${m}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  toast('정산표를 받았어요. 엑셀로 열 수 있어요');
 }
 function bindAdminSettle() {
   $('#asm').onchange = e => { S.f.asm = e.target.value; render(); };
+  $('#csv').onclick = () => { if (!S.sales.some(x => x.month === S.f.asm)) return toast('이 달에 입력된 판매가 없어요'); settleCsv(S.f.asm); };
+  $$('[data-invs]').forEach(b => b.onclick = () => { const k = b.dataset.invs; const v = $(`[data-inv="${CSS.escape(k)}"]`).value; act('adminSales', { key: k, op: 'invoice', invoiceAt: v }, v ? '계산서 발행일을 저장했어요' : '발행일을 지웠어요'); });
   $$('[data-camt]').forEach(i => i.oninput = () => i.value = i.value.replace(/\D/g, ''));
   $$('[data-conf]').forEach(b => b.onclick = () => { const k = b.dataset.conf, op = b.dataset.op; const i = $(`[data-camt="${CSS.escape(k)}"]`); act('adminSales', { key: k, op, amount: i ? Number(i.value) : undefined }, op === 'confirm' ? '정산을 확정했어요' : '확정을 취소했어요'); });
 }
@@ -644,18 +759,21 @@ function membersView() {
   <div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:10px">가입 승인 대기 ${pend.length ? `<span class="pill p-wait">${pend.length}</span>` : ''}</h2>
     ${!pend.length ? '<div class="empty">새 가입 신청이 없어요</div>' : `<div class="grid" style="gap:10px">${pend.map(u => `<div class="prow" style="flex-wrap:wrap">
       <div class="pn" style="min-width:200px"><b>${esc(u.name)} <span class="muted" style="font-weight:500">(${esc(u.id)})</span></b><span>${u.orgType === 'HQ' ? '무드컬렉트 본사' : esc(u.orgName)} · ${esc(u.phone)}${u.email ? ' · ' + esc(u.email) : ''} · ${fmtDT(u.createdAt)} 신청</span>
+      <span style="display:block">계산서 이메일: ${u.invoiceEmail ? `<strong style="color:var(--ink)">${esc(u.invoiceEmail)}</strong>` : '<span class="muted">없음</span>'} · 사업자등록증: ${u.hasBiz ? `<a style="color:var(--blue);font-weight:700;cursor:pointer;text-decoration:underline" data-biz="${esc(u.id)}">보기</a>` : '<span class="muted">미첨부</span>'}</span>
       ${u.orgType !== 'HQ' && !u.branchId ? `<span style="color:var(--bad);display:block">'${esc(u.orgName)}'은(는) 지점 목록에 없어요. 거래 설정에서 지점을 먼저 추가해 주세요.</span>` : ''}</div>
       <div class="row" style="gap:6px">${scopeSelect(u, `data-scope="${esc(u.id)}"`)}<button class="btn sm" data-ua="approve" data-id="${esc(u.id)}">승인</button><button class="btn sec sm" data-ua="reject" data-id="${esc(u.id)}">거절</button></div></div>`).join('')}</div>`}
   </div>
   <div class="card"><h2 style="margin-bottom:8px">파트너 계정</h2>
-    ${!rest.length ? '<div class="empty">아직 승인된 파트너가 없어요</div>' : `<div class="tbl-wrap"><table class="resp"><thead><tr><th>이름</th><th>아이디</th><th>소속</th><th>볼 수 있는 범위</th><th>상태</th><th>최근 로그인</th><th></th></tr></thead><tbody>
+    ${!rest.length ? '<div class="empty">아직 승인된 파트너가 없어요</div>' : `<div class="tbl-wrap"><table class="resp"><thead><tr><th>이름</th><th>아이디</th><th>소속</th><th>계산서 이메일 · 등록증</th><th>볼 수 있는 범위</th><th>상태</th><th>최근 로그인</th><th></th></tr></thead><tbody>
     ${rest.map(u => `<tr><td data-l="이름"><b>${esc(u.name)}</b>${u.resetRequested ? '<div><span class="pill p-wait">비번 초기화 요청</span></div>' : ''}</td><td data-l="아이디">${esc(u.id)}</td><td data-l="소속">${esc(u.orgName)}</td>
+      <td data-l="계산서 이메일">${u.invoiceEmail ? esc(u.invoiceEmail) : '<span class="muted">-</span>'}${u.hasBiz ? ` · <button class="btn sec sm" data-biz="${esc(u.id)}">등록증</button>` : ''}</td>
       <td data-l="범위">${scopeSelect(u, `data-chscope="${esc(u.id)}"`)}</td><td data-l="상태">${pill(u.status)}</td><td data-l="최근 로그인">${fmtDT(u.lastLogin) || '<span class="muted">-</span>'}</td>
       <td data-l=""><div class="row" style="gap:6px;justify-content:flex-end">${u.status === 'approved' ? `<button class="btn sec sm" data-ua="suspend" data-id="${esc(u.id)}">정지</button>` : `<button class="btn sec sm" data-ua="resume" data-id="${esc(u.id)}">${u.status === 'rejected' ? '승인으로 변경' : '재개'}</button>`}<button class="btn ${u.resetRequested ? 'br' : 'sec'} sm" data-ua="reset" data-id="${esc(u.id)}">비번 초기화</button></div></td></tr>`).join('')}
     </tbody></table></div>`}
   </div>`;
 }
 function bindMembers() {
+  $$('[data-biz]').forEach(b => b.onclick = () => viewBizFile(b.dataset.biz));
   $$('[data-ua]').forEach(b => b.onclick = async () => {
     const id = b.dataset.id, op = b.dataset.ua;
     if (op === 'approve') {
@@ -699,11 +817,13 @@ function setupView() {
       <label class="f">파트너 공지 <span class="muted" style="font-weight:400">(대시보드 상단)</span><input data-st="notice" value="${esc(st.notice || '')}"></label>
       <label class="f">월 마감<input data-st="terms_close" value="${esc(st.terms_close || '')}"></label>
       <label class="f">판매 입력 기한<input data-st="terms_settle" value="${esc(st.terms_settle || '')}"></label>
+      <label class="f">계산서 발행<input data-st="terms_invoice" value="${esc(st.terms_invoice || '')}"></label>
       <label class="f">입금 기한<input data-st="terms_pay" value="${esc(st.terms_pay || '')}"></label>
+      <label class="f">공급가 부가세<select data-st="price_vat"><option value="excl" ${st.price_vat !== 'incl' ? 'selected' : ''}>부가세 별도 (공급가에 10% 추가)</option><option value="incl" ${st.price_vat === 'incl' ? 'selected' : ''}>부가세 포함</option></select></label>
       <label class="f">입금 계좌<input data-st="bank" value="${esc(st.bank || '')}"></label>
       <label class="f">시오레 담당 연락처<input data-st="contact" value="${esc(st.contact || '')}"></label></div></div>
     <div class="card"><h2 style="margin-bottom:10px">알림 받기</h2><div class="grid" style="gap:10px;font-size:13.5px">
-      ${[['notify_order', '새 발주 · 취소'], ['notify_signup', '가입 신청'], ['notify_sales', '월 판매 입력'], ['notify_payment', '입금 등록'], ['notify_reset', '비밀번호 초기화 요청'], ['notify_mail', '메일로도 받기 (끄면 슬랙만)']].map(([k, l]) => `<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-nt="${k}" ${on(k) ? 'checked' : ''}> ${l}</label>`).join('')}
+      ${[['notify_order', '새 발주 · 취소'], ['notify_approve', '발주 승인 시 수기주문 요약 (슬랙)'], ['notify_signup', '가입 신청'], ['notify_sales', '월 판매 입력'], ['notify_payment', '입금 등록'], ['notify_reset', '비밀번호 초기화 요청'], ['notify_mail', '메일로도 받기 (끄면 슬랙만)']].map(([k, l]) => `<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-nt="${k}" ${on(k) ? 'checked' : ''}> ${l}</label>`).join('')}
       <p class="muted" style="font-size:12px">슬랙 알림은 앱스 스크립트의 스크립트 속성 SLACK_WEBHOOK 이 연결돼 있을 때 가요.</p></div></div>
   </div>
   <div class="sumbar"><div>변경 후 꼭 저장해 주세요</div><span class="sp"></span><button class="btn sec" id="rs" style="background:transparent;color:#fff;border-color:rgba(255,255,255,.4)">되돌리기</button><button class="btn" id="sv" style="background:#fff;color:var(--ink);border-color:#fff">전체 저장</button></div>`;
