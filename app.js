@@ -30,8 +30,10 @@ const qtyOf = items => Object.values(items || {}).reduce((a, q) => a + (Number(q
 const amountOf = items => Object.entries(items || {}).reduce((a, [s, q]) => a + (Number(q) || 0) * (Number(prod(s).supply) || 0), 0);
 const itemsLine = items => Object.entries(items || {}).filter(([, q]) => q > 0).map(([s, q]) => `${esc(prod(s).name)} ${q}`).join(', ');
 const SHIPPED = ['출고완료', '배송완료'];
-const OPEN = ['접수대기', '승인', '출고완료'];
-const pillOf = st => ({ '접수대기': 'p-wait', '승인': 'p-br', '출고완료': 'p-ship', '배송완료': 'p-ok', '반려': 'p-bad', '취소': 'p-gray', '입력': 'p-wait', '확정': 'p-ok', '확인대기': 'p-wait', '확인': 'p-ok', '불일치': 'p-bad', 'pending': 'p-wait', 'approved': 'p-ok', 'rejected': 'p-bad', 'suspended': 'p-gray' }[st] || 'p-gray');
+const OPEN = ['접수대기', '접수완료', '승인', '출고완료'];
+// 재고 반영: 출고·배송완료 또는 접수완료 후 재고 반영일(다음 영업일)이 지난 주문
+const STOCKED = o => SHIPPED.includes(o.status) || (['접수완료', '승인'].includes(o.status) && o.stockDate && String(o.stockDate).slice(0, 10) <= ymd());
+const pillOf = st => ({ '접수대기': 'p-wait', '접수완료': 'p-br', '승인': 'p-br', '출고완료': 'p-ship', '배송완료': 'p-ok', '반려': 'p-bad', '취소': 'p-gray', '입력': 'p-wait', '확정': 'p-ok', '확인대기': 'p-wait', '확인': 'p-ok', '불일치': 'p-bad', 'pending': 'p-wait', 'approved': 'p-ok', 'rejected': 'p-bad', 'suspended': 'p-gray' }[st] || 'p-gray');
 const stLabel = st => ({ pending: '승인 대기', approved: '사용 중', rejected: '거절', suspended: '정지' }[st] || st);
 const pill = st => `<span class="pill ${pillOf(st)}">${esc(stLabel(st))}</span>`;
 
@@ -330,7 +332,7 @@ document.addEventListener('click', e => { if (e.target && e.target.id === 'lo') 
 /* ---------- shared calcs ---------- */
 function branchStats(bid) {
   const os = S.orders.filter(o => o.branchId === bid && o.status !== '취소' && o.status !== '반려');
-  const shipped = os.filter(o => SHIPPED.includes(o.status));
+  const shipped = os.filter(STOCKED);
   const ss = S.sales.filter(s => s.branchId === bid);
   const cm = ym();
   return {
@@ -353,7 +355,7 @@ function branchTable(list) {
 }
 function stockOf(bid) {
   const st = {};
-  S.orders.filter(o => o.branchId === bid && SHIPPED.includes(o.status)).forEach(o => Object.entries(o.items || {}).forEach(([k, q]) => st[k] = (st[k] || 0) + Number(q || 0)));
+  S.orders.filter(o => o.branchId === bid && STOCKED(o)).forEach(o => Object.entries(o.items || {}).forEach(([k, q]) => st[k] = (st[k] || 0) + Number(q || 0)));
   S.sales.filter(x => x.branchId === bid).forEach(x => Object.entries(x.items || {}).forEach(([k, q]) => st[k] = (st[k] || 0) - Number(q || 0)));
   return st;
 }
@@ -595,7 +597,7 @@ function adminHome() {
   const cm = ym();
   const waitO = S.orders.filter(o => o.status === '접수대기').length;
   const waitU = S.users.filter(u => u.status === 'pending').length;
-  const shippedM = S.orders.filter(o => SHIPPED.includes(o.status) && monthOf(o.shipDate || o.updatedAt) === cm).reduce((a, o) => a + Number(o.qty || 0), 0);
+  const shippedM = S.orders.filter(o => STOCKED(o) && monthOf(o.shipDate || o.stockDate || o.updatedAt) === cm).reduce((a, o) => a + Number(o.qty || 0), 0);
   const waitP = S.payments.filter(p => p.status === '확인대기');
   return `${welcome('무드컬렉트 전 지점의 발주·출고·판매·정산을 한눈에 봐요.')}
   <div class="grid g4" style="margin-bottom:14px">
@@ -611,20 +613,20 @@ function adminHome() {
 
 function adminOrders() {
   const f = S.f.aof || 'wait';
-  const list = S.orders.filter(o => f === 'all' || (f === 'wait' ? o.status === '접수대기' : f === 'prog' ? ['승인', '출고완료'].includes(o.status) : f === 'done' ? o.status === '배송완료' : ['취소', '반려'].includes(o.status)));
-  const cnt = k => S.orders.filter(o => k === 'wait' ? o.status === '접수대기' : ['승인', '출고완료'].includes(o.status)).length;
-  return `<div class="head"><div><div class="eyebrow">ORDER DESK</div><h1>발주 처리</h1><p>승인하면 슬랙으로 수기주문 요약이 가요 → 수기주문 등록 → 출고 처리(송장) → 배송완료 순서예요.</p></div>
+  const list = S.orders.filter(o => f === 'all' || (f === 'wait' ? o.status === '접수대기' : f === 'prog' ? ['접수완료', '승인', '출고완료'].includes(o.status) : f === 'done' ? o.status === '배송완료' : ['취소', '반려'].includes(o.status)));
+  const cnt = k => S.orders.filter(o => k === 'wait' ? o.status === '접수대기' : ['접수완료', '승인', '출고완료'].includes(o.status)).length;
+  return `<div class="head"><div><div class="eyebrow">ORDER DESK</div><h1>발주 처리</h1><p>[접수완료]를 누르면 다음 영업일에 지점 재고로 잡혀요 → 수기발주 등록 → (필요 시) 출고 처리(송장) → 배송완료 순서예요.</p></div>
     <button class="btn br" id="shipNew">＋ 출고 등록 (초도·직접)</button></div><div class="row" style="justify-content:flex-end;margin:-4px 0 12px">
     <div class="chips" id="aof">${[['wait', `접수대기 ${cnt('wait')}`], ['prog', `진행 중 ${cnt('prog')}`], ['done', '배송완료'], ['x', '취소·반려'], ['all', '전체']].map(([k, l]) => `<span class="chip ${f === k ? 'on' : ''}" data-v="${k}">${l}</span>`).join('')}</div></div>
   ${!list.length ? '<div class="card"><div class="empty">해당하는 발주가 없어요</div></div>' : `<div class="grid" style="gap:12px">${list.map(o => `
-    <div class="card"><div class="row" style="margin-bottom:8px"><b style="font-size:15px">${esc(o.branchName)}</b>${pill(o.status)}${o.manualDone ? '<span class="pill p-ok">수기발주 등록됨</span>' : (o.status === '승인' ? '<span class="pill p-wait">수기발주 미등록</span>' : '')}<span class="sp"></span><span class="muted" style="font-size:12px">${fmtDT(o.createdAt)} · ${esc(o.userName)} · ${esc(o.orderId)}</span></div>
+    <div class="card"><div class="row" style="margin-bottom:8px"><b style="font-size:15px">${esc(o.branchName)}</b>${pill(o.status)}${o.manualDone ? '<span class="pill p-ok">수기발주 등록됨</span>' : (['접수완료', '승인'].includes(o.status) ? '<span class="pill p-wait">수기발주 미등록</span>' : '')}${o.stockDate && ['접수완료', '승인'].includes(o.status) ? `<span class="pill p-gray">재고 반영 ${esc(String(o.stockDate).slice(0, 10))}</span>` : ''}<span class="sp"></span><span class="muted" style="font-size:12px">${fmtDT(o.createdAt)} · ${esc(o.userName)} · ${esc(o.orderId)}</span></div>
       <div style="font-size:13.5px">${itemsLine(o.items)}</div>
       <div class="sub" style="font-size:12.5px;margin-top:4px">총 <b>${won(o.qty)}</b>개${o.amount ? ' · ₩' + won(o.amount) : ''}${o.wantDate ? ' · 희망 입고 <b>' + esc(o.wantDate) + '</b>' : ''}${o.memo ? ' · 메모: ' + esc(o.memo) : ''}</div>
       ${o.tracking || o.adminNote ? `<div class="sub" style="font-size:12.5px;margin-top:4px">${o.tracking ? '송장 ' + esc(o.tracking) + (o.shipDate ? ' (' + esc(o.shipDate) + ' 출고)' : '') : ''}${o.adminNote ? ' · 메모 ' + esc(o.adminNote) : ''}</div>` : ''}
       <div class="row" style="margin-top:12px;gap:6px">
-        ${o.status === '접수대기' ? `<button class="btn sm" data-oa="승인" data-id="${esc(o.orderId)}">승인</button><button class="btn sec sm" data-oa="반려" data-id="${esc(o.orderId)}">반려</button>` : ''}
-        ${['접수대기', '승인'].includes(o.status) ? `<button class="btn br sm" data-man="${esc(o.orderId)}">수기발주 복사</button>` : ''}
-        ${o.status === '승인' ? `<button class="btn bl sm" data-oa="출고완료" data-id="${esc(o.orderId)}">출고 처리</button>` : ''}
+        ${o.status === '접수대기' ? `<button class="btn sm" data-oa="접수완료" data-id="${esc(o.orderId)}">접수완료</button><button class="btn sec sm" data-oa="반려" data-id="${esc(o.orderId)}">반려</button>` : ''}
+        ${['접수대기', '접수완료', '승인'].includes(o.status) ? `<button class="btn br sm" data-man="${esc(o.orderId)}">수기발주 복사</button>` : ''}
+        ${['접수완료', '승인'].includes(o.status) ? `<button class="btn bl sm" data-oa="출고완료" data-id="${esc(o.orderId)}">출고 처리</button>` : ''}
         ${o.status === '출고완료' ? `<button class="btn sm" data-oa="배송완료" data-id="${esc(o.orderId)}">배송완료</button><button class="btn sec sm" data-oa="출고수정" data-id="${esc(o.orderId)}">송장 수정</button>` : ''}
         ${['반려', '취소', '배송완료'].includes(o.status) ? `<button class="btn sec sm" data-oa="되돌리기" data-id="${esc(o.orderId)}">상태 되돌리기</button>` : ''}
       </div></div>`).join('')}</div>`}`;
@@ -653,14 +655,14 @@ function bindAdminOrders() {
   $('#aof').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.aof = c.dataset.v; render(); };
   $$('[data-oa]').forEach(b => b.onclick = () => {
     const id = b.dataset.id, a = b.dataset.oa, o = S.orders.find(x => x.orderId === id);
-    if (a === '승인' || a === '배송완료') return act('adminOrder', { orderId: id, status: a }, a + ' 처리했어요');
+    if (a === '접수완료' || a === '승인' || a === '배송완료') return act('adminOrder', { orderId: id, status: a }, a === '접수완료' ? '접수완료 — 다음 영업일에 지점 재고로 잡혀요' : a + ' 처리했어요');
     if (a === '반려') return openModal(`<h2>발주 반려</h2><label class="f" style="margin-top:12px">반려 사유 <span class="muted" style="font-weight:400">(파트너에게 보여요)</span><input id="nt"></label>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn sec" id="mx">닫기</button><button class="btn br" id="mo">반려</button></div>`, m => { $('#mx', m).onclick = closeModal; $('#mo', m).onclick = async () => { const nt = $('#nt', m).value; closeModal(); await act('adminOrder', { orderId: id, status: '반려', adminNote: nt }, '반려했어요'); }; });
     if (a === '출고완료' || a === '출고수정') return openModal(`<h2>출고 처리</h2><p class="sub" style="font-size:12.5px;margin:6px 0 12px">입력하면 파트너 발주 내역에 바로 보여요.</p>
       <div class="grid g2" style="gap:10px"><label class="f">출고일<input type="date" id="sd" value="${esc(o.shipDate || ymd())}"></label><label class="f">택배사·송장번호<input id="tk" value="${esc(o.tracking || '')}" placeholder="CJ대한통운 0000-0000-0000"></label></div>
       <label class="f" style="margin-top:10px">메모 <span class="muted" style="font-weight:400">(파트너에게 보여요)</span><input id="nt" value="${esc(o.adminNote || '')}" placeholder="예: 테스터 2개 동봉"></label>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn sec" id="mx">닫기</button><button class="btn bl" id="mo">${a === '출고완료' ? '출고 완료' : '저장'}</button></div>`, m => { $('#mx', m).onclick = closeModal; $('#mo', m).onclick = async () => { const v = { shipDate: $('#sd', m).value, tracking: $('#tk', m).value, adminNote: $('#nt', m).value }; closeModal(); await act('adminOrder', Object.assign({ orderId: id, status: '출고완료' }, v), '출고 처리했어요'); }; });
-    if (a === '되돌리기') return openModal(`<h2>상태 되돌리기</h2><div class="chips" style="margin-top:12px">${['접수대기', '승인', '출고완료'].map(s => `<span class="chip" data-s="${s}">${s}</span>`).join('')}</div>`, m => { m.onclick = async e => { const c = e.target.closest('[data-s]'); if (!c) return; closeModal(); await act('adminOrder', { orderId: id, status: c.dataset.s }, c.dataset.s + '(으)로 바꿨어요'); }; });
+    if (a === '되돌리기') return openModal(`<h2>상태 되돌리기</h2><div class="chips" style="margin-top:12px">${['접수대기', '접수완료', '출고완료'].map(s => `<span class="chip" data-s="${s}">${s}</span>`).join('')}</div>`, m => { m.onclick = async e => { const c = e.target.closest('[data-s]'); if (!c) return; closeModal(); await act('adminOrder', { orderId: id, status: c.dataset.s }, c.dataset.s + '(으)로 바꿨어요'); }; });
   });
   $$('[data-man]').forEach(b => b.onclick = () => manualModal(S.orders.find(x => x.orderId === b.dataset.man)));
 }
@@ -684,7 +686,7 @@ function manualModal(o) {
     $$('[data-cp]', m).forEach(x => x.onclick = () => copyText(fields[+x.dataset.cp][1]));
     $('#cpall', m).onclick = () => copyText(fields.map(([l, v]) => `[${l}]\n${v}`).join('\n\n'));
     $('#mx', m).onclick = closeModal;
-    $('#mo', m).onclick = async () => { closeModal(); await act('adminOrder', { orderId: o.orderId, manualDone: !o.manualDone, status: o.status === '접수대기' && !o.manualDone ? '승인' : undefined }, o.manualDone ? '등록 완료를 취소했어요' : '수기발주 등록 완료로 표시했어요'); };
+    $('#mo', m).onclick = async () => { closeModal(); await act('adminOrder', { orderId: o.orderId, manualDone: !o.manualDone, status: o.status === '접수대기' && !o.manualDone ? '접수완료' : undefined }, o.manualDone ? '등록 완료를 취소했어요' : '수기발주 등록 완료로 표시했어요'); };
   });
 }
 
@@ -702,7 +704,7 @@ function adminSettle() {
     <div class="card kpi ok"><div class="l">확인된 입금</div><div class="v">₩${won(paid)}</div></div>
     <div class="card kpi wa"><div class="l">미수</div><div class="v">₩${won(Math.max(0, total - paid))}</div></div>
   </div>
-  <div class="card"><div class="tbl-wrap"><table class="resp"><thead><tr><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">자동 계산</th><th class="n">확정 금액</th><th>상태</th><th>계산서 발행일</th><th></th></tr></thead><tbody>
+  <div class="card"><div class="tbl-wrap"><table class="resp"><thead><tr><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">자동 계산 (VAT 포함)</th><th class="n">확정 금액 (VAT 포함)</th><th>상태</th><th>계산서 발행일</th><th></th></tr></thead><tbody>
     ${rows.map(({ b, s }) => !s ? `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="full" data-l="품목"><span class="muted">아직 입력 안 함</span></td><td class="n" data-l="판매 수량">-</td><td class="n" data-l="자동 계산">-</td><td class="n" data-l="확정 금액">-</td><td data-l="상태"><span class="pill p-gray">미입력</span></td><td></td><td></td></tr>`
       : `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="full" data-l="품목">${itemsLine(s.items) || '<span class="muted">판매 없음</span>'}${s.note ? `<div class="muted" style="font-size:12px">메모: ${esc(s.note)}</div>` : ''}</td><td class="n" data-l="판매 수량">${won(s.qty)}</td><td class="n" data-l="자동 계산">₩${won(s.amount)}</td>
         <td class="n" data-l="확정 금액">${s.status === '확정' ? `<b>₩${won(s.confirmedAmount || s.amount)}</b>` : `<input inputmode="numeric" data-camt="${esc(s.key)}" value="${s.amount || ''}" style="width:120px;text-align:right">`}</td><td data-l="상태">${pill(s.status)}</td>
@@ -717,7 +719,7 @@ function settleCsv(m) {
   let G = [0, 0, 0, 0];
   S.sales.filter(x => x.month === m).sort((a, b) => String(a.branchName).localeCompare(String(b.branchName))).forEach(s => {
     Object.entries(s.items || {}).filter(([, q]) => q > 0).forEach(([k, q]) => { const p = prod(k); const [a, v, t] = split(q * (Number(p.supply) || 0)); rows.push([m, s.branchName, p.name, p.vol || '', q, p.supply || '', a, v, t, s.status, s.invoiceAt || '']); });
-    const base = s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount; const [a, v, t] = split(base);
+    const base = s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount; const [a, v, t] = s.supplyAmt !== undefined && s.supplyAmt !== '' ? (x => { x = Math.round(Number(x) || 0); const sup = Math.round(x / 1.1); return [sup, x - sup, x]; })(base) : split(base);
     rows.push([m, s.branchName + ' 합계', '', '', s.qty, '', a, v, t, s.status, s.invoiceAt || '']);
     G = [G[0] + Number(s.qty || 0), G[1] + a, G[2] + v, G[3] + t];
   });
