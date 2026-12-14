@@ -248,3 +248,18 @@ table.heat td{text-align:center;font-weight:700}table.heat td:first-child{text-a
 @media(max-width:700px){.flow{flex-direction:column;gap:8px}.flow>em{display:none}.flow>div{display:flex;align-items:center;gap:10px;text-align:left}.flow i{margin:0;flex:none;width:28px;height:28px}}
 tfoot td{font-weight:800;background:#F6F0EB}
 .terms>div{display:flex;gap:10px;font-size:13px;padding:5px 0}.terms span{width:76px;flex:none;color:var(--sub);font-weight:700;font-size:12px}
+
+/* 12/14 랜딩 메인 문구: 크게 + 화면 가운데 쪽으로 (PC) */
+@media(min-width:701px){
+  .dg .center{top:clamp(90px,22vh,240px);gap:14px}
+  .dg .lk .mc{font-size:clamp(40px,6.2vw,96px)}
+  .dg .lk .x{font-size:clamp(30px,4.6vw,68px)}
+  .dg .lk .si{font-size:clamp(24px,3.6vw,54px);letter-spacing:clamp(6px,1.1vw,16px);margin-right:calc(-1 * clamp(6px,1.1vw,16px))}
+  .dg .hb{font-size:clamp(12px,1.15vw,17px)}
+  .dg .sl{font-size:clamp(17px,1.8vw,28px);margin-top:16px}
+}
+@media(min-width:701px) and (max-height:780px){
+  .dg .center{top:clamp(56px,13vh,110px);gap:10px}
+  .dg .lk .mc{font-size:clamp(38px,5.2vw,74px)}.dg .lk .x{font-size:clamp(28px,3.8vw,54px)}.dg .lk .si{font-size:clamp(22px,3vw,42px)}
+  .dg .sl{margin-top:10px}
+}
