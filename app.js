@@ -286,12 +286,10 @@ function PAGES() {
     ];
   }
   return [
-    { id: 'home', label: '대시보드', view: partnerHome, bind: bindCommon },
-    { id: 'order', label: '발주하기', view: orderView, bind: bindOrder },
-    { id: 'orders', label: '발주 내역', view: ordersView, bind: bindOrders },
+    { id: 'home', label: '대시보드', view: partnerHome, bind: bindPartnerHome },
+    { id: 'order', label: '발주·재고', view: orderView, bind: bindOrder },
     { id: 'sales', label: '월 판매 입력', view: salesView, bind: bindSales },
     { id: 'settle', label: '정산·입금', view: settleView, bind: bindSettle },
-    { id: 'info', label: '거래 안내', view: infoView },
     { id: 'me', label: '내 정보', view: meView, bind: bindMe }
   ];
 }
@@ -379,60 +377,199 @@ function ordersTable(list, opt = {}) {
   </tbody></table></div>`;
 }
 
-/* ---------- partner pages ---------- */
-function partnerHome() {
-  const cm = ym();
-  const mine = S.orders.filter(o => o.status !== '취소');
-  const monthQty = mine.filter(o => monthOf(o.createdAt) === cm && o.status !== '반려' && !String(o.orderId).startsWith('S')).reduce((a, o) => a + Number(o.qty || 0), 0);
-  const open = mine.filter(o => OPEN.includes(o.status)).length;
-  const pm = prevMonth();
-  const salesPrev = S.sales.filter(s => s.month === pm);
-  const myBranches = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
-  const stock = myBranches.reduce((a, b) => { const s = branchStats(b.id); return a + s.shippedTotal - s.soldTotal; }, 0);
-  const notice = setting('notice');
-  return `${welcome(`${esc(S.me.name)}님, 반가워요. ${esc(S.me.orgName)} 발주와 월 정산을 여기서 한 번에 관리해요.`)}
-  ${notice ? `<div class="note" style="margin-bottom:14px">📢 ${esc(notice)}</div>` : ''}
-  <div class="grid g4" style="margin-bottom:14px">
-    <div class="card kpi br"><div class="l">이번 달 발주 수량</div><div class="v">${won(monthQty)}</div><div class="s">${cm}</div></div>
-    <div class="card kpi bl"><div class="l">진행 중 발주</div><div class="v">${open}건</div><div class="s">접수·승인·출고</div></div>
-    <div class="card kpi wa"><div class="l">${pm} 판매 입력</div><div class="v">${salesPrev.length ? won(salesPrev.reduce((a, s) => a + Number(s.qty || 0), 0)) + '개' : '미입력'}</div><div class="s">${esc(setting('terms_settle') || '익월 초 입력')}</div></div>
-    <div class="card kpi ok"><div class="l">예상 매장 재고</div><div class="v">${won(stock)}</div><div class="s">출고 누계 − 판매 누계</div></div>
-  </div>
-  <div class="row" style="margin-bottom:14px"><button class="btn lg" data-goto="order">＋ 발주하기</button><button class="btn sec lg" data-goto="sales">월 판매 입력</button></div>
-  ${isAll() ? `<div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">지점별 현황</h2>${branchTable(myBranches)}</div>` : ''}
-  <div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">제품별 예상 재고</h2>${stockTable(myBranches)}</div>
-  <div class="card"><div class="row" style="margin-bottom:8px"><h2>최근 발주</h2><span class="sp"></span><button class="btn sec sm" data-goto="orders">전체 보기</button></div>${ordersTable(S.orders.slice(0, 5))}</div>`;
+/* ---------- 12/14 화면 개편 (시안 A·B·C·D) ---------- */
+const LCOL = { N: '#C98A6E', R: '#7FA3BD' };
+const lineOf = p => (p.line === 'RELIEF' ? 'R' : 'N');
+const BCOL = ['#8F4A35', '#C98A6E', '#2C5A78', '#7FA3BD', '#B9A79C', '#6E7A3E', '#5B3A6E'];
+const myBranches = () => isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
+const settleMonth = () => new Date().getDate() <= 20 ? prevMonth() : ym();
+const salesAmt = s => Number(s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount) || 0;
+const shortName = n => String(n || '').replace(/^NMN /, '').replace(/^데일리 릴리프 /, '').replace(/^하이드로 /, '');
+const mLabel = m => `${Number(String(m).slice(5, 7))}월`;
+function lastMonths(n) { const out = [], d = new Date(); d.setDate(1); for (let i = n - 1; i >= 0; i--) { const x = new Date(d); x.setMonth(d.getMonth() - i); out.push(ym(x)); } return out; }
+function loadImgs() {
+  if (S.imgTried) return; S.imgTried = true;
+  api('productImages', {}, { silent: true }).then(j => { S.img = j.images || {}; if (S.me) render(); }).catch(() => {});
+}
+function pimg(sku, cls) {
+  const p = prod(sku), src = S.img && S.img[sku];
+  return src ? `<img class="${cls}" src="${esc(src)}" alt="">` : `<div class="${cls} ph" style="--lc:${LCOL[lineOf(p)]}"><span>${esc(shortName(p.name).slice(0, 2))}</span></div>`;
+}
+function stockSum(list) { const t = {}; list.forEach(b => Object.entries(stockOf(b.id)).forEach(([k, v]) => t[k] = (t[k] || 0) + v)); return t; }
+function inQty(m, list, sku) { return S.orders.filter(o => list.some(b => b.id === o.branchId) && STOCKED(o) && monthOf(o.stockDate || o.shipDate || o.updatedAt) === m).reduce((a, o) => a + (sku ? Number((o.items || {})[sku] || 0) : Number(o.qty || 0)), 0); }
+function soldQty(m, list, sku) { return S.sales.filter(s => s.month === m && list.some(b => b.id === s.branchId)).reduce((a, s) => a + (sku ? Number((s.items || {})[sku] || 0) : Number(s.qty || 0)), 0); }
+function cumIn(list, sku) { return S.orders.filter(o => list.some(b => b.id === o.branchId) && STOCKED(o)).reduce((a, o) => a + Number((o.items || {})[sku] || 0), 0); }
+function cumSold(list, sku) { return S.sales.filter(s => list.some(b => b.id === s.branchId)).reduce((a, s) => a + Number((s.items || {})[sku] || 0), 0); }
+
+function barChart(months, series, opt = {}) {
+  // series: [{name,color,vals[]}] ; opt.stack
+  const W = 600, H = 230, base = 196, top = 22;
+  const tot = months.map((_, i) => opt.stack ? series.reduce((a, s) => a + s.vals[i], 0) : Math.max(...series.map(s => s.vals[i])));
+  const mx = Math.max(4, ...tot) * 1.12, sc = v => v / mx * (base - top);
+  const step = (W - 40) / months.length;
+  let g = [0, .5, 1].map(f => `<line x1="30" x2="${W - 6}" y1="${base - f * (base - top) / 1.12}" y2="${base - f * (base - top) / 1.12}" stroke="#EEE6E0"/>`).join('');
+  months.forEach((m, i) => {
+    const cx = 34 + step * i + step / 2;
+    if (opt.stack) {
+      let y = base; const bw = Math.min(46, step * .5);
+      series.forEach(s => { const h = sc(s.vals[i]); if (h > 0) { y -= h; g += `<rect x="${cx - bw / 2}" y="${y.toFixed(1)}" width="${bw}" height="${h.toFixed(1)}" fill="${s.color}"/>`; } });
+      if (tot[i]) g += `<text x="${cx}" y="${(y - 6).toFixed(0)}" text-anchor="middle" font-size="12" font-weight="700" fill="#1F1B19">${won(tot[i])}</text>`;
+    } else {
+      const bw = Math.min(26, step * .26), n = series.length;
+      series.forEach((s, k) => { const h = sc(s.vals[i]), x = cx - (n * bw + (n - 1) * 4) / 2 + k * (bw + 4); g += `<rect x="${x}" y="${(base - h).toFixed(1)}" width="${bw}" height="${Math.max(h, 0).toFixed(1)}" rx="4" fill="${s.color}"/>`; if (s.vals[i]) g += `<text x="${x + bw / 2}" y="${(base - h - 5).toFixed(0)}" text-anchor="middle" font-size="10.5" fill="#5E524D">${won(s.vals[i])}</text>`; });
+    }
+    g += `<text x="${cx}" y="${base + 20}" text-anchor="middle" font-size="12" fill="#8A7F79">${mLabel(m)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" class="chart">${g}</svg>`;
+}
+function legend(series) { return `<div class="lgd">${series.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`; }
+function donut(parts) {
+  const tot = parts.reduce((a, p) => a + p.v, 0);
+  if (!tot) return '<div class="empty">아직 판매 입력이 없어요</div>';
+  let a0 = 0, segs = '';
+  parts.filter(p => p.v > 0).forEach(p => {
+    const a1 = a0 + p.v / tot * 2 * Math.PI;
+    if (p.v === tot) segs += `<circle cx="90" cy="90" r="70" stroke="${p.color}" stroke-width="26" fill="none"/>`;
+    else { const P = a => [90 + 70 * Math.sin(a), 90 - 70 * Math.cos(a)]; const [x0, y0] = P(a0), [x1, y1] = P(a1); segs += `<path d="M${x0.toFixed(1)} ${y0.toFixed(1)} A70 70 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" stroke="${p.color}" stroke-width="26" fill="none"/>`; }
+    a0 = a1;
+  });
+  return `<div class="donut"><svg viewBox="0 0 180 180" width="150">${segs}<text x="90" y="90" text-anchor="middle" font-size="24" font-weight="800">${won(tot)}</text><text x="90" y="108" text-anchor="middle" font-size="11" fill="#8A7F79">개 판매</text></svg>
+    <div class="dl">${parts.map(p => `<div><i style="background:${p.color}"></i>${esc(p.name)}<span class="sp"></span><b>${won(p.v)}개</b><em>${tot ? Math.round(p.v / tot * 100) : 0}%</em></div>`).join('')}</div></div>`;
 }
 
-function orderView() {
-  const ps = products();
-  const myBr = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
-  if (!S.f.obr || !myBr.find(b => b.id === S.f.obr)) S.f.obr = (myBr[0] || {}).id;
-  const qty = qtyOf(S.cart), amt = amountOf(S.cart);
-  const noPrice = ps.some(p => !p.supply);
-  return `<div class="head"><div><div class="eyebrow">ORDER</div><h1>발주하기</h1><p>수량을 넣고 아래 [발주하기]를 누르면 시오레 담당자에게 바로 전달돼요.</p></div></div>
-  ${!myBr.length ? `<div class="note">아직 지점이 연결되지 않았어요. 시오레 담당자에게 문의해 주세요.</div>` : `
-  <div class="card" style="margin-bottom:14px">
-    ${isAll() ? `<div style="font-size:12px;font-weight:700;color:var(--sub);margin-bottom:6px">받을 지점</div><div class="chips" id="obr" style="margin-bottom:14px">${myBr.map(b => `<span class="chip ${S.f.obr === b.id ? 'on' : ''}" data-v="${esc(b.id)}">${esc(b.name)}</span>`).join('')}</div>` : `<div class="note bl" style="margin-bottom:14px">받을 지점: <b>${esc(brName(S.f.obr))}</b></div>`}
-    <div class="plist">${ps.map(p => `<div class="prow"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}"></span><div class="pn"><b>${esc(p.name)}</b><span>${p.line === 'RELIEF' ? 'DAILY RELIEF' : 'NMN'}${p.vol ? ' · ' + esc(p.vol) : ''}${p.supply ? ' · 공급가 ₩' + won(p.supply) : ''}</span></div>
-      <div class="qty"><button type="button" data-dec="${esc(p.sku)}">−</button><input inputmode="numeric" data-q="${esc(p.sku)}" value="${S.cart[p.sku] || ''}" placeholder="0"><button type="button" data-inc="${esc(p.sku)}">＋</button></div></div>`).join('')}</div>
-    <div class="grid g2" style="gap:10px;margin-top:14px">
-      <label class="f">희망 입고일 <span class="muted" style="font-weight:400">(선택)</span><input type="date" id="o_wd" data-keep="o_wd" min="${ymd()}"></label>
-      <label class="f">요청 메모 <span class="muted" style="font-weight:400">(선택)</span><input type="text" id="o_memo" data-keep="o_memo" placeholder="예: 테스터 함께 부탁드려요"></label>
-    </div>
-    ${noPrice ? `<p class="muted" style="font-size:11.5px;margin-top:10px">공급가가 협의 중인 제품은 금액이 0으로 표시돼요. 수량 기준으로 접수돼요.</p>` : ''}
+/* ===== 시안 A : 업체 대시보드 ===== */
+function partnerHome() {
+  loadImgs();
+  const list = myBranches(), sm = settleMonth();
+  const ss = S.sales.filter(s => s.month === sm && list.some(b => b.id === s.branchId));
+  const amt = ss.reduce((a, s) => a + salesAmt(s), 0);
+  const due = (ss.find(s => s.dueDate) || {}).dueDate;
+  const st = stockSum(list), totStock = Object.values(st).reduce((a, v) => a + v, 0);
+  const open = S.orders.filter(o => OPEN.includes(o.status));
+  const notice = setting('notice');
+  const kpi = [[`${mLabel(sm)} 판매`, won(soldQty(sm, list)), ss.length ? `개 · ${ss.length}/${list.length}개 지점 입력` : '개 · 아직 입력 전'],
+    ['정산 예정 금액', '₩' + won(amt), `VAT 포함${due ? ' · ' + fmtD(due) + ' 입금' : ''}`],
+    ['매장 재고', won(totStock), `개 · ${list.length > 1 ? list.length + '개 지점 합계' : esc(brName(list[0] && list[0].id))}`],
+    ['진행 중 발주', open.length + '건', open.length ? open.slice(0, 2).map(o => esc(o.status)).join(' · ') : '없음']];
+  const months = lastMonths(6);
+  const fb = S.f.hb && list.some(b => b.id === S.f.hb) ? [list.find(b => b.id === S.f.hb)] : list;
+  return `<div class="dhero"><div class="ia"></div><div class="ib"></div><div class="sh"></div>
+    <div class="in"><div class="k">${esc(String(ym()).replace('-', '. '))} · MOOD COLLECT × SIORÉ</div><h1>좋은 컬러는 <em>건강한 피부</em> 위에서 완성됩니다</h1>
+    <div class="gk">${kpi.map(([a, b, c]) => `<div><span>${a}</span><b>${b}</b><small>${c}</small></div>`).join('')}</div></div></div>
+  ${notice ? `<div class="note" style="margin-bottom:14px">📢 ${esc(notice)}</div>` : ''}
+  <div class="grid dash2" style="margin-bottom:16px">
+    <div class="card"><div class="row"><h2>월별 입고 · 판매 흐름</h2><span class="sp"></span>${legend([{ name: '입고', color: '#E2C2B4' }, { name: '판매', color: '#8F4A35' }])}</div>
+      ${barChart(months, [{ name: '입고', color: '#E2C2B4', vals: months.map(m => inQty(m, list)) }, { name: '판매', color: '#8F4A35', vals: months.map(m => soldQty(m, list)) }])}</div>
+    ${list.length > 1 ? `<div class="card"><h2>지점별 판매 비중</h2><div class="sub" style="margin-bottom:6px">${mLabel(sm)} 판매 수량 기준</div>${donut(list.map((b, i) => ({ name: b.name, color: BCOL[i % BCOL.length], v: soldQty(sm, [b]) })))}</div>`
+      : `<div class="card"><div class="row" style="margin-bottom:6px"><h2>진행 중 발주</h2><span class="sp"></span><button class="btn sec sm" data-goto="order">발주·재고</button></div>${open.length ? open.slice(0, 4).map(o => `<div class="mini"><div><b>${fmtD(o.createdAt)}</b> ${itemsLine(o.items)}</div>${pill(o.status)}</div>`).join('') : '<div class="empty">진행 중인 발주가 없어요</div>'}</div>`}
   </div>
-  <div class="sumbar"><div>총 <b id="sq">${won(qty)}</b>개${amt ? ` · <b id="sa">₩${won(amt)}</b>` : '<span id="sa"></span>'}</div><span class="sp"></span><button class="btn sec" id="oclr" style="background:transparent;color:#fff;border-color:rgba(255,255,255,.4)">비우기</button><button class="btn" id="osub" style="background:#fff;color:var(--ink);border-color:#fff">발주하기</button></div>`}`;
+  <div class="row" style="margin-bottom:10px;flex-wrap:wrap"><h2>제품별 매장 재고</h2><span class="sub">${fb.length > 1 ? '전 지점 합계' : esc(fb[0] ? fb[0].name : '')} · 5개 미만은 빨간색</span><span class="sp"></span>
+    ${list.length > 1 ? `<div class="chips" id="hb"><span class="chip ${fb.length > 1 ? 'on' : ''}" data-v="">전체</span>${list.map(b => `<span class="chip ${fb.length === 1 && fb[0].id === b.id ? 'on' : ''}" data-v="${esc(b.id)}">${esc(b.name)}</span>`).join('')}</div>` : ''}</div>
+  <div class="pcards">${products().map(p => { const left = Object.entries(stockSum(fb)).reduce((a, [k, v]) => k === p.sku ? v : a, 0), rec = cumIn(fb, p.sku), sold = cumSold(fb, p.sku), lc = LCOL[lineOf(p)], low = left < 5;
+    return `<div class="pc">${pimg(p.sku, 'pi')}${low && rec ? '<span class="pill p-bad lowb">재고 부족</span>' : ''}<div class="pb"><div class="ln" style="color:${lc}">${lineOf(p) === 'R' ? 'DAILY RELIEF' : 'NMN'}</div><div class="nm">${esc(shortName(p.name))}</div>
+      <div class="row st"><span>재고 <b style="color:${low ? 'var(--bad)' : 'var(--ok)'}">${won(left)}</b></span><span class="sp"></span><span>판매 ${won(sold)} / 입고 ${won(rec)}</span></div>
+      <div class="bar"><i style="width:${rec ? Math.max(0, Math.min(100, left / rec * 100)) : 0}%;background:${lc}"></i></div></div></div>`; }).join('')}</div>`;
+}
+function bindPartnerHome() {
+  bindCommon();
+  $('#hb') && ($('#hb').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.hb = c.dataset.v; render(); });
+}
+
+/* ===== 시안 B : 관리자 대시보드 ===== */
+function adminHome() {
+  loadImgs();
+  const list = branches(), sm = settleMonth(), pm = (() => { const d = new Date(sm + '-01'); d.setMonth(d.getMonth() - 1); return ym(d); })();
+  const q = soldQty(sm, list), qp = soldQty(pm, list);
+  const ss = S.sales.filter(s => s.month === sm), amt = ss.reduce((a, s) => a + salesAmt(s), 0);
+  const due = (ss.find(s => s.dueDate) || {}).dueDate;
+  const st = stockSum(list), tot = Object.values(st).reduce((a, v) => a + v, 0);
+  const lowN = products().filter(p => list.some(b => (stockOf(b.id)[p.sku] || 0) <= 1)).length;
+  const confAll = S.sales.filter(s => s.status === '확정').reduce((a, s) => a + salesAmt(s), 0);
+  const paidAll = S.payments.filter(p => p.status === '확인').reduce((a, p) => a + Number(p.amount || 0), 0);
+  const waitO = S.orders.filter(o => o.status === '접수대기').length, waitU = S.users.filter(u => u.status === 'pending').length, waitP = S.payments.filter(p => p.status === '확인대기').length;
+  const todo = [[waitO, '처리할 발주', 'aorders'], [waitU, '가입 승인 대기', 'members'], [waitP, '입금 확인 대기', 'apay']].filter(x => x[0]);
+  const months = lastMonths(6);
+  const ser = list.map((b, i) => ({ name: b.name, color: BCOL[i % BCOL.length], vals: months.map(m => soldQty(m, [b])) }));
+  const rank = list.map((b, i) => ({ b, c: BCOL[i % BCOL.length], q: soldQty(sm, [b]), a: S.sales.filter(s => s.month === sm && s.branchId === b.id).reduce((x, s) => x + salesAmt(s), 0) })).sort((x, y) => y.q - x.q);
+  const mxq = Math.max(1, ...rank.map(r => r.q));
+  const ps = products();
+  const hcls = v => v <= 1 ? 'h-bad' : v <= 3 ? 'h-wa' : 'h-ok';
+  return `${todo.length ? `<div class="todo">${todo.map(([n, l, g]) => `<span data-goto="${g}"><b>${n}</b>${l} →</span>`).join('')}</div>` : ''}
+  <div class="grid g4" style="margin-bottom:16px">
+    <div class="card kpi br"><div class="l">${mLabel(sm)} 판매</div><div class="v">${won(q)}개</div><div class="s">${qp ? `전월 대비 ${q >= qp ? '+' : ''}${Math.round((q - qp) / qp * 100)}%` : `${ss.length}/${list.length}개 지점 입력`}</div></div>
+    <div class="card kpi bl"><div class="l">정산 예정</div><div class="v">₩${won(amt)}</div><div class="s">${due ? fmtD(due) + ' 입금 기한' : 'VAT 포함'}</div></div>
+    <div class="card kpi ok"><div class="l">매장 재고</div><div class="v">${won(tot)}개</div><div class="s">${lowN ? `부족 SKU ${lowN}개` : '부족 없음'}</div></div>
+    <div class="card kpi wa" data-goto="asettle" style="cursor:pointer"><div class="l">미수금</div><div class="v">₩${won(Math.max(0, confAll - paidAll))}</div><div class="s">확정 정산 − 확인 입금</div></div>
+  </div>
+  <div class="grid dash2" style="margin-bottom:16px">
+    <div class="card"><div class="row" style="flex-wrap:wrap"><h2>월별 판매 수량 · 지점별</h2><span class="sp"></span>${legend(ser)}</div>${barChart(months, ser, { stack: true })}</div>
+    <div class="card"><h2>지점 순위 <span class="sub">${mLabel(sm)} 판매</span></h2>${rank.map(r => `<div class="rk"><div class="row"><b>${esc(r.b.name)}</b><span class="sp"></span><span class="sub">${won(r.q)}개 ·</span><b>₩${won(r.a)}</b></div><div class="bar"><i style="width:${r.q / mxq * 100}%;background:${r.c}"></i></div></div>`).join('')}</div>
+  </div>
+  <div class="card"><div class="row" style="margin-bottom:8px;flex-wrap:wrap"><h2>지점 × 제품 재고</h2><span class="sp"></span><span class="pill p-bad">1개 이하</span><span class="pill p-wait">2~3개</span><span class="pill p-ok">4개 이상</span><button class="btn sec sm" data-goto="aorders">출고 등록</button></div>
+    <div class="tbl-wrap"><table class="heat"><thead><tr><th>지점</th>${ps.map(p => `<th title="${esc(p.name)}">${pimg(p.sku, 'hi')}${esc(shortName(p.name).split(' ').slice(-2).join(''))}</th>`).join('')}<th class="n">합계</th></tr></thead><tbody>
+    ${list.map(b => { const s = stockOf(b.id); return `<tr><td><b>${esc(b.name)}</b></td>${ps.map(p => { const v = s[p.sku] || 0; return `<td class="${hcls(v)}">${won(v)}</td>`; }).join('')}<td class="n"><b>${won(ps.reduce((a, p) => a + (s[p.sku] || 0), 0))}</b></td></tr>`; }).join('')}
+    </tbody></table></div></div>`;
+}
+
+/* ===== 시안 C : 발주·재고 ===== */
+function branchCards(id, cur) {
+  const list = myBranches(), sm = settleMonth();
+  if (list.length <= 1) return `<div class="note bl">지점: <b>${esc(brName(cur))}</b></div>`;
+  return `<div class="bcards" id="${id}">${list.map(b => { const t = Object.values(stockOf(b.id)).reduce((a, v) => a + v, 0), done = S.sales.some(s => s.month === sm && s.branchId === b.id);
+    return `<div class="bc ${cur === b.id ? 'on' : ''}" data-v="${esc(b.id)}"><b>${esc(b.name)}</b><span>재고 ${won(t)}개 · ${mLabel(sm)} 판매 ${done ? '입력완료' : '미입력'}</span></div>`; }).join('')}</div>`;
+}
+function steps(labels, cur) {
+  return `<div class="steps">${labels.map((t, i) => `<div class="${i <= cur ? 'on' : ''}"><i>${i + 1}</i><b>${t}</b></div>`).join('<span></span>')}</div>`;
+}
+function lineGroups(rowFn) {
+  return ['N', 'R'].map(l => { const ps = products().filter(p => lineOf(p) === l); if (!ps.length) return '';
+    return `<div class="lg"><div class="lh" style="--lc:${LCOL[l]}"><i></i><b>${l === 'R' ? 'DAILY RELIEF' : 'NMN'}</b><span>라인</span></div>${ps.map(rowFn).join('')}</div>`; }).join('');
+}
+function orderView() {
+  loadImgs();
+  const tab = S.f.otab || 'new';
+  const tabs = `<div class="tabs"><span class="${tab === 'new' ? 'on' : ''}" data-tab="new">📦 발주하기</span><span class="${tab === 'list' ? 'on' : ''}" data-tab="list">📋 발주 내역${S.orders.filter(o => OPEN.includes(o.status)).length ? ` <em>${S.orders.filter(o => OPEN.includes(o.status)).length}</em>` : ''}</span></div>`;
+  if (tab === 'list') return tabs + `<div class="card">${ordersTable(S.orders.slice(0, 40), { cancel: true })}<p class="muted" style="font-size:12px;margin-top:8px">접수대기 상태일 때만 직접 취소할 수 있어요.</p></div>`;
+  const myBr = myBranches();
+  if (!S.f.obr || !myBr.find(b => b.id === S.f.obr)) S.f.obr = (myBr[0] || {}).id;
+  if (!myBr.length) return tabs + `<div class="note">아직 지점이 연결되지 않았어요. 시오레 담당자에게 문의해 주세요.</div>`;
+  const stock = stockOf(S.f.obr), qty = qtyOf(S.cart);
+  return `${tabs}<div class="card" style="margin-bottom:14px">${steps(['지점 선택', '수량 입력', '확인 후 발주'], qty ? 1 : 0)}
+    <div class="lbl">① 받을 지점${myBr.length > 1 ? ' — 눌러서 바꿀 수 있어요' : ''}</div>${branchCards('obr', S.f.obr)}</div>
+  <div class="grid ordg">
+    <div class="card"><div class="lbl">② 수량 입력 — 넣은 제품은 테두리가 강조돼요</div>
+      ${lineGroups(p => { const q = S.cart[p.sku] || 0, s = stock[p.sku] || 0;
+        return `<div class="prow2 ${q ? 'on' : ''}" style="--lc:${LCOL[lineOf(p)]}" data-row="${esc(p.sku)}">${pimg(p.sku, 'ri')}<div class="pn"><b>${esc(shortName(p.name))}</b><span>${p.supply ? '공급가 ₩' + won(p.supply) + ' · ' : ''}현재 재고 <b style="color:${s < 3 ? 'var(--bad)' : 'inherit'}">${won(s)}개</b></span></div>
+          <div class="qty"><button type="button" data-dec="${esc(p.sku)}">−</button><input inputmode="numeric" data-q="${esc(p.sku)}" value="${q || ''}" placeholder="0"><button type="button" data-inc="${esc(p.sku)}">＋</button></div>
+          <div class="la" data-la="${esc(p.sku)}">${q && p.supply ? '₩' + won(q * p.supply) : '-'}</div></div>`; })}
+    </div>
+    <div class="osum"><div class="t">③ 발주 요약 · ${esc(brName(S.f.obr))}</div><div id="osl"></div>
+      <div class="tot"><span>총 <b id="sq">0</b>개</span><span class="sp"></span><b id="sa" style="font-size:20px"></b></div><div class="vat">VAT 별도</div>
+      <label>희망 입고일 (선택)<input type="date" id="o_wd" data-keep="o_wd" min="${ymd()}"></label>
+      <label>요청 메모 (선택)<input type="text" id="o_memo" data-keep="o_memo" placeholder="예: 테스터 함께 부탁드려요"></label>
+      <div class="row" style="margin-top:12px;gap:8px"><button class="btn sec" id="oclr">비우기</button><button class="btn go" id="osub">발주하기 →</button></div></div>
+  </div>`;
 }
 function bindOrder() {
-  const upd = () => { const q = qtyOf(S.cart), a = amountOf(S.cart); $('#sq') && ($('#sq').textContent = won(q)); if ($('#sa')) $('#sa').innerHTML = a ? '₩' + won(a) : ''; };
-  const setQ = (sku, v) => { v = Math.max(0, Math.min(9999, Math.round(Number(v) || 0))); if (v) S.cart[sku] = v; else delete S.cart[sku]; const i = $(`[data-q="${CSS.escape(sku)}"]`); if (i) i.value = v || ''; upd(); };
-  $$('[data-q]').forEach(i => i.oninput = () => setQ(i.dataset.q, i.value.replace(/\D/g, '')));
+  $$('[data-tab]').forEach(t => t.onclick = () => { S.f.otab = t.dataset.tab; render(); });
+  bindOrders();
+  if (!$('#osl')) return;
+  const upd = () => {
+    const q = qtyOf(S.cart), a = amountOf(S.cart);
+    $('#sq').textContent = won(q); $('#sa').textContent = a ? '₩' + won(a) : '';
+    $('#osl').innerHTML = Object.keys(S.cart).length ? Object.entries(S.cart).map(([s, n]) => `<div class="row"><span>${esc(shortName(prod(s).name))}</span><span class="sp"></span>${n}개</div>`).join('') : '<div class="e">아직 넣은 제품이 없어요</div>';
+    $$('[data-row]').forEach(r => r.classList.toggle('on', !!S.cart[r.dataset.row]));
+    $$('.steps>div').forEach((d, i) => d.classList.toggle('on', i <= (q ? 1 : 0)));
+    $$('[data-la]').forEach(e => { const n = S.cart[e.dataset.la] || 0, p = prod(e.dataset.la); e.textContent = n && p.supply ? '₩' + won(n * p.supply) : '-'; });
+  };
+  const setQ = (sku, v) => { v = Math.max(0, Math.min(9999, Math.round(Number(v) || 0))); if (v) S.cart[sku] = v; else delete S.cart[sku]; const i = $(`[data-q="${CSS.escape(sku)}"]`); if (i && document.activeElement !== i) i.value = v || ''; upd(); };
+  $$('[data-q]').forEach(i => i.oninput = () => { i.value = i.value.replace(/\D/g, ''); setQ(i.dataset.q, i.value); });
   $$('[data-inc]').forEach(b => b.onclick = () => setQ(b.dataset.inc, (S.cart[b.dataset.inc] || 0) + 1));
   $$('[data-dec]').forEach(b => b.onclick = () => setQ(b.dataset.dec, (S.cart[b.dataset.dec] || 0) - 1));
-  $('#obr') && ($('#obr').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.obr = c.dataset.v; render(); });
-  $('#oclr') && ($('#oclr').onclick = () => { S.cart = {}; render(); });
-  $('#osub') && ($('#osub').onclick = () => {
+  $('#obr') && ($('#obr').onclick = e => { const c = e.target.closest('.bc'); if (!c) return; S.f.obr = c.dataset.v; render(); });
+  $('#oclr').onclick = () => { S.cart = {}; render(); };
+  upd();
+  $('#osub').onclick = () => {
     const items = Object.fromEntries(Object.entries(S.cart).filter(([, q]) => q > 0));
     if (!Object.keys(items).length) return toast('수량을 1개 이상 넣어 주세요');
     const wd = $('#o_wd').value, memo = $('#o_memo').value.trim();
@@ -444,61 +581,47 @@ function bindOrder() {
       $('#mo', m).onclick = async () => {
         $('#mo', m).disabled = true;
         const r = await act('placeOrder', { branchId: S.f.obr, items, wantDate: wd, memo });
-        if (r) { S.cart = {}; openModal(`<div style="text-align:center;padding:8px"><div style="font-size:40px">📦</div><h2 style="margin:8px 0">발주가 접수됐어요</h2><p class="sub" style="font-size:13px">시오레 담당자에게 알림이 갔어요.<br>진행 상황은 발주 내역에서 볼 수 있어요.</p><div class="row" style="justify-content:center;margin-top:16px"><button class="btn" id="mo2">발주 내역 보기</button></div></div>`, mm => { $('#mo2', mm).onclick = () => { closeModal(); $$('main [data-keep]').forEach(i => i.value = ''); go('orders'); }; }); }
+        if (r) { S.cart = {}; openModal(`<div style="text-align:center;padding:8px"><div style="font-size:40px">📦</div><h2 style="margin:8px 0">발주가 접수됐어요</h2><p class="sub" style="font-size:13px">시오레 담당자에게 알림이 갔어요.<br>진행 상황은 발주 내역에서 볼 수 있어요.</p><div class="row" style="justify-content:center;margin-top:16px"><button class="btn" id="mo2">발주 내역 보기</button></div></div>`, mm => { $('#mo2', mm).onclick = () => { closeModal(); $$('main [data-keep]').forEach(i => i.value = ''); S.f.otab = 'list'; render(); }; }); }
         else $('#mo', m) && ($('#mo', m).disabled = false);
       };
     });
-  });
-}
-
-function ordersView() {
-  const f = S.f.of || 'all';
-  const list = S.orders.filter(o => f === 'all' || (f === 'open' ? OPEN.includes(o.status) : f === 'done' ? o.status === '배송완료' : ['취소', '반려'].includes(o.status)));
-  return `<div class="head"><div><div class="eyebrow">ORDERS</div><h1>발주 내역</h1><p>접수대기 상태일 때만 직접 취소할 수 있어요.</p></div>
-    <div class="chips" id="of">${[['all', '전체'], ['open', '진행 중'], ['done', '배송완료'], ['x', '취소·반려']].map(([k, l]) => `<span class="chip ${f === k ? 'on' : ''}" data-v="${k}">${l}</span>`).join('')}</div></div>
-  <div class="card">${ordersTable(list, { cancel: true })}</div>`;
+  };
 }
 function bindOrders() {
-  $('#of').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.of = c.dataset.v; render(); };
   $$('[data-cancel]').forEach(b => b.onclick = () => openModal(`<h2>발주를 취소할까요?</h2><div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn sec" id="mx">아니요</button><button class="btn br" id="mo">취소하기</button></div>`, m => {
     $('#mx', m).onclick = closeModal; $('#mo', m).onclick = async () => { closeModal(); await act('cancelOrder', { orderId: b.dataset.cancel }, '발주를 취소했어요'); };
   }));
 }
 
+/* 월 판매 입력 (C와 같은 모양) */
 function salesView() {
-  const myBr = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
-  if (!S.f.sm) S.f.sm = new Date().getDate() <= 20 ? prevMonth() : ym();
+  loadImgs();
+  const myBr = myBranches();
+  if (!S.f.sm) S.f.sm = settleMonth();
   if (!S.f.sbr || !myBr.find(b => b.id === S.f.sbr)) S.f.sbr = (myBr[0] || {}).id;
   const rec = S.sales.find(s => s.month === S.f.sm && s.branchId === S.f.sbr);
   const locked = rec && rec.status === '확정';
-  const ps = products();
-  return `<div class="head"><div><div class="eyebrow">MONTHLY SALES</div><h1>월 판매 입력</h1><p>한 달 동안 매장에서 판매한 수량을 넣어 주세요. ${esc(setting('terms_settle'))}</p></div></div>
-  <div class="card" style="margin-bottom:14px">
-    <div class="row" style="margin-bottom:12px;align-items:flex-end">
-      <label class="f" style="width:170px">정산 월<input type="month" id="smon" value="${esc(S.f.sm)}" max="${ym()}"></label>
-      ${isAll() ? `<div><div style="font-size:12px;font-weight:700;color:var(--sub);margin-bottom:5px">지점</div><div class="chips" id="sbr">${myBr.map(b => `<span class="chip ${S.f.sbr === b.id ? 'on' : ''}" data-v="${esc(b.id)}">${esc(b.name)}</span>`).join('')}</div></div>` : `<div class="note bl">지점: <b>${esc(brName(S.f.sbr))}</b></div>`}
-      <span class="sp"></span>${rec ? pill(rec.status) : '<span class="pill p-gray">미입력</span>'}
-    </div>
-    ${locked ? `<div class="note" style="margin-bottom:12px">이 달은 정산이 확정됐어요 (확정 금액 ₩${won(rec.confirmedAmount || rec.amount)}). 수정이 필요하면 시오레 담당자에게 연락해 주세요.</div>` : ''}
-    <div class="plist">${ps.map(p => `<div class="prow"><span class="dot ${p.line === 'RELIEF' ? 'd-rel' : 'd-nmn'}"></span><div class="pn"><b>${esc(p.name)}</b><span>${p.supply ? '공급가 ₩' + won(p.supply) : ''}</span></div>
-      <input inputmode="numeric" data-sq="${esc(p.sku)}" value="${rec && rec.items[p.sku] ? rec.items[p.sku] : ''}" placeholder="0" style="width:90px;text-align:right" ${locked ? 'disabled' : ''}></div>`).join('')}</div>
+  const stock = stockOf(S.f.sbr);
+  return `<div class="card" style="margin-bottom:14px">${steps(['정산 월·지점 선택', '판매 수량 입력', '저장'], rec ? 2 : 0)}
+    <div class="row" style="align-items:flex-end;gap:14px;flex-wrap:wrap"><label class="f" style="width:170px">정산 월<input type="month" id="smon" value="${esc(S.f.sm)}" max="${ym()}"></label><span class="sp"></span>${rec ? pill(rec.status) : '<span class="pill p-gray">미입력</span>'}</div>
+    <div class="lbl" style="margin-top:12px">지점</div>${branchCards('sbr', S.f.sbr)}
+    <p class="muted" style="font-size:12px;margin-top:10px">${esc(setting('terms_settle'))} · 한 달 동안 매장에서 판매한 수량을 넣어 주세요.</p></div>
+  ${locked ? `<div class="note" style="margin-bottom:12px">이 달은 정산이 확정됐어요 (확정 금액 ₩${won(rec.confirmedAmount || rec.amount)}). 수정이 필요하면 시오레 담당자에게 연락해 주세요.</div>` : ''}
+  <div class="card" style="margin-bottom:14px"><div class="lbl">판매 수량 — ${esc(brName(S.f.sbr))} · ${esc(S.f.sm)}</div>
+    ${lineGroups(p => { const v = rec && rec.items[p.sku] ? rec.items[p.sku] : '';
+      return `<div class="prow2 ${v ? 'on' : ''}" style="--lc:${LCOL[lineOf(p)]}" data-srow="${esc(p.sku)}">${pimg(p.sku, 'ri')}<div class="pn"><b>${esc(shortName(p.name))}</b><span>${p.supply ? '공급가 ₩' + won(p.supply) + ' · ' : ''}현재 재고 ${won(stock[p.sku] || 0)}개</span></div>
+        <input inputmode="numeric" data-sq="${esc(p.sku)}" value="${v}" placeholder="0" class="sin" ${locked ? 'disabled' : ''}><span class="u">개</span></div>`; })}
     <label class="f" style="margin-top:12px">메모 <span class="muted" style="font-weight:400">(선택)</span><input type="text" id="snote" value="${esc(rec ? rec.note : '')}" ${locked ? 'disabled' : ''} placeholder="예: 테스터 사용 2개 포함"></label>
     ${locked ? '' : `<div class="row" style="margin-top:14px"><div class="sub" id="ssum"></div><span class="sp"></span><button class="btn lg" id="ssave">${rec ? '수정 저장' : '판매 수량 저장'}</button></div>`}
   </div>
   <div class="card"><h2 style="margin-bottom:8px">입력 이력</h2>${salesTable(S.sales)}</div>`;
 }
-function salesTable(list) {
-  if (!list.length) return '<div class="empty">아직 입력한 판매가 없어요</div>';
-  return `<div class="tbl-wrap"><table class="resp"><thead><tr><th>월</th><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">정산 금액</th><th>상태</th><th>입력</th></tr></thead><tbody>
-    ${list.map(s => `<tr><td data-l="월"><b>${esc(s.month)}</b></td><td data-l="지점">${esc(s.branchName)}</td><td class="full" data-l="품목">${itemsLine(s.items) || '<span class="muted">판매 없음</span>'}</td><td class="n" data-l="판매 수량">${won(s.qty)}</td><td class="n" data-l="정산 금액">₩${won(s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount)}</td><td data-l="상태">${pill(s.status)}</td><td data-l="입력">${fmtDT(s.updatedAt)}</td></tr>`).join('')}
-  </tbody></table></div>`;
-}
 function bindSales() {
-  const sum = () => { const it = {}; $$('[data-sq]').forEach(i => { const v = Math.round(Number(i.value.replace(/\D/g, '')) || 0); if (v) it[i.dataset.sq] = v; }); const a = amountOf(it); $('#ssum') && ($('#ssum').innerHTML = `합계 <b>${won(qtyOf(it))}</b>개${a ? ` · 정산 예상 <b>₩${won(a)}</b>` : ''}`); return it; };
+  const sum = () => { const it = {}; $$('[data-sq]').forEach(i => { const v = Math.round(Number(i.value.replace(/\D/g, '')) || 0); if (v) it[i.dataset.sq] = v; const r = i.closest('[data-srow]'); r && r.classList.toggle('on', !!v); }); const a = amountOf(it); $('#ssum') && ($('#ssum').innerHTML = `합계 <b>${won(qtyOf(it))}</b>개${a ? ` · 정산 예상 <b>₩${won(Math.round(a * 1.1))}</b> (VAT 포함)` : ''}`); return it; };
   $$('[data-sq]').forEach(i => i.oninput = () => { i.value = i.value.replace(/\D/g, ''); sum(); });
   sum();
   $('#smon').onchange = e => { S.f.sm = e.target.value; render(); };
-  $('#sbr') && ($('#sbr').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; S.f.sbr = c.dataset.v; render(); });
+  $('#sbr') && ($('#sbr').onclick = e => { const c = e.target.closest('.bc'); if (!c) return; S.f.sbr = c.dataset.v; render(); });
   $('#ssave') && ($('#ssave').onclick = async () => {
     const items = sum();
     if (!Object.keys(items).length && !confirmZero()) return;
@@ -507,27 +630,68 @@ function bindSales() {
   function confirmZero() { if (S._zeroOk) { S._zeroOk = false; return true; } toast('판매가 없는 달이면 한 번 더 누르면 0개로 저장돼요'); S._zeroOk = true; setTimeout(() => S._zeroOk = false, 4000); return false; }
 }
 
+/* ===== 시안 D : 정산·입금 ===== */
 function settleView() {
-  const myBr = isAll() ? branches() : branches().filter(b => b.id === S.me.scope);
-  const months = [...new Set(S.sales.map(s => s.month))].sort().reverse();
+  const list = myBranches();
+  if (!S.f.pm) S.f.pm = settleMonth();
+  const m = S.f.pm;
+  const rows = list.map(b => ({ b, s: S.sales.find(x => x.month === m && x.branchId === b.id) }));
+  const total = rows.reduce((a, r) => a + (r.s ? salesAmt(r.s) : 0), 0);
+  const pays = S.payments.filter(p => p.month === m);
+  const paid = pays.filter(p => p.status === '확인').reduce((a, p) => a + Number(p.amount || 0), 0);
+  const rest = Math.max(0, total - paid);
+  const due = (rows.find(r => r.s && r.s.dueDate) || { s: {} }).s.dueDate;
+  const allIn = rows.length && rows.every(r => r.s), allConf = allIn && rows.every(r => r.s.status === '확정'), allInv = allConf && rows.every(r => r.s.invoiceAt);
+  const flow = [[`${mLabel(m)} 말일 마감`, '판매분 기준', m < ym()], ['익월 3일까지 판매 입력', '무드컬렉트', allIn], ['시오레 확정', '금액 확정', allConf], ['익월 10일 계산서', '말일자 월합계', allInv], [`${due ? fmtD(due) : '익월 10일'} 입금`, '지점 합계 일괄 가능', total > 0 && rest === 0]];
+  const curI = flow.findIndex(f => !f[2]);
+  const pay = (b) => pays.filter(p => p.status === '확인' && p.branchId === b.id).reduce((a, p) => a + Number(p.amount || 0), 0);
   const bank = setting('bank');
-  return `<div class="head"><div><div class="eyebrow">SETTLEMENT</div><h1>정산 · 입금</h1><p>${esc(setting('terms_close'))} · ${esc(setting('terms_invoice'))} · ${esc(setting('terms_pay'))}</p></div></div>
-  ${bank ? `<div class="note bl" style="margin-bottom:14px">입금 계좌: <b>${esc(bank)}</b></div>` : ''}
-  <div class="grid g2" style="margin-bottom:14px">
-    <div class="card"><h2 style="margin-bottom:8px">월별 정산</h2>
-      ${months.length ? `<div class="tbl-wrap"><table class="resp"><thead><tr><th>월</th><th class="n">정산 금액</th><th class="n">입금 등록</th><th class="n">남은 금액</th><th>상태</th></tr></thead><tbody>
-      ${months.map(m => { const ss = S.sales.filter(s => s.month === m && myBr.some(b => b.id === s.branchId)); const amt = ss.reduce((a, s) => a + Number(s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount || 0), 0); const paid = S.payments.filter(p => p.month === m && p.status !== '불일치').reduce((a, p) => a + Number(p.amount || 0), 0); const done = ss.every(s => s.status === '확정');
-        return `<tr><td data-l="월"><b>${m}</b></td><td class="n" data-l="정산 금액">₩${won(amt)}</td><td class="n" data-l="입금 등록">₩${won(paid)}</td><td class="n" data-l="남은 금액"><b style="color:${amt - paid > 0 ? 'var(--bad)' : 'var(--ok)'}">₩${won(Math.max(0, amt - paid))}</b></td><td data-l="상태">${done ? pill('확정') : '<span class="pill p-wait">확정 전</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">월 판매를 입력하면 정산 금액이 계산돼요</div>'}
-    </div>
-    <div class="card"><h2 style="margin-bottom:10px">입금 등록</h2>
-      <form id="pf" class="grid" style="gap:10px">
-        <div class="grid g2" style="gap:10px"><label class="f">정산 월<input type="month" id="p_m" value="${esc(months[0] || prevMonth())}"></label><label class="f">입금액(원)<input id="p_a" inputmode="numeric" placeholder="0"></label></div>
-        <div class="grid g2" style="gap:10px"><label class="f">입금일<input type="date" id="p_d" value="${ymd()}"></label><label class="f">입금자명<input id="p_p" placeholder="통장에 찍힌 이름"></label></div>
-        <button class="btn">입금 등록</button>
-      </form>
-    </div>
+  const T = { q: 0, sup: 0, vat: 0, amt: 0 };
+  const trs = rows.map(({ b, s }) => {
+    if (!s) return `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="n" data-l="판매 수량">-</td><td class="n" data-l="공급가액">-</td><td class="n" data-l="세액">-</td><td class="n" data-l="합계">-</td><td class="n" data-l="입금 확인">-</td><td class="n" data-l="남은 금액">-</td><td data-l="상태"><span class="pill p-gray">판매 입력 대기</span></td></tr>`;
+    const a = salesAmt(s), sup = Math.round(a / 1.1), v = a - sup, pb = rest === 0 && total ? a : pay(b), rb = Math.max(0, a - pb);
+    T.q += Number(s.qty || 0); T.sup += sup; T.vat += v; T.amt += a;
+    const st = rb === 0 && a ? '<span class="pill p-ok">입금 완료</span>' : s.status === '확정' ? '<span class="pill p-wait">확정 · 입금 대기</span>' : '<span class="pill p-br">확정 대기</span>';
+    return `<tr><td data-l="지점"><b>${esc(b.name)}</b></td><td class="n" data-l="판매 수량">${won(s.qty)}</td><td class="n" data-l="공급가액">${won(sup)}</td><td class="n" data-l="세액">${won(v)}</td><td class="n" data-l="합계"><b>${won(a)}</b></td><td class="n" data-l="입금 확인">${won(pb)}</td><td class="n" data-l="남은 금액" style="font-weight:800;color:${rb ? 'var(--bad)' : 'var(--ok)'}">${won(rb)}</td><td data-l="상태">${st}</td></tr>`;
+  }).join('');
+  return `<div class="card" style="margin-bottom:14px"><div class="row" style="margin-bottom:14px;flex-wrap:wrap"><h2>${mLabel(m)} 정산 진행</h2><span class="sp"></span><label class="f" style="width:160px"><input type="month" id="pmon" value="${esc(m)}" max="${ym()}"></label></div>
+    <div class="flow">${flow.map((f, i) => `<div class="${f[2] ? 'done' : i === curI ? 'cur' : ''}"><i>${i + 1}</i><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('<em></em>')}</div></div>
+  <div class="grid g4" style="margin-bottom:14px">
+    <div class="card kpi br"><div class="l">${mLabel(m)} 정산 합계 (VAT 포함)</div><div class="v">₩${won(total)}</div></div>
+    <div class="card kpi ok"><div class="l">입금 확인</div><div class="v">₩${won(paid)}</div></div>
+    <div class="card kpi" style="border-top:3px solid var(--bad)"><div class="l">남은 금액</div><div class="v" style="color:${rest ? 'var(--bad)' : 'var(--ok)'}">₩${won(rest)}</div></div>
+    <div class="card kpi bl"><div class="l">입금 기한</div><div class="v">${due ? esc(fmtD(due)) : '익월 10일'}</div><div class="s">10일이 주말이면 다음 평일</div></div>
   </div>
-  <div class="card"><h2 style="margin-bottom:8px">입금 내역</h2>${payTable(S.payments, false)}</div>`;
+  <div class="card" style="margin-bottom:14px"><div class="row" style="margin-bottom:6px"><h2>지점별 정산 한눈에</h2></div>
+    <div class="tbl-wrap"><table class="resp"><thead><tr><th>지점</th><th class="n">판매 수량</th><th class="n">공급가액</th><th class="n">세액</th><th class="n">합계 (VAT 포함)</th><th class="n">입금 확인</th><th class="n">남은 금액</th><th>상태</th></tr></thead><tbody>${trs}</tbody>
+    ${list.length > 1 ? `<tfoot><tr><td>전체 합계</td><td class="n">${won(T.q)}</td><td class="n">${won(T.sup)}</td><td class="n">${won(T.vat)}</td><td class="n">${won(T.amt)}</td><td class="n">${won(paid)}</td><td class="n" style="color:var(--bad)">${won(rest)}</td><td></td></tr></tfoot>` : ''}</table></div></div>
+  <div class="grid g2" style="margin-bottom:14px">
+    <div class="card"><h2 style="margin-bottom:6px">💸 입금 완료 알리기</h2><p class="sub" style="font-size:12.5px;line-height:1.6;margin-bottom:12px">계좌로 보낸 뒤 한 번 눌러 주시면 시오레가 통장과 대조해 <b>입금 확인</b>으로 바꿔요. 누르지 않아도 입금은 정상 처리돼요.</p>
+      <form id="pf" class="grid" style="gap:10px"><div class="grid g2" style="gap:10px"><label class="f">정산 월<input type="month" id="p_m" value="${esc(m)}"></label><label class="f">보낸 금액(원)<input id="p_a" inputmode="numeric" value="${rest ? won(rest) : ''}" placeholder="0"></label></div>
+        <div class="grid g2" style="gap:10px"><label class="f">보낸 날<input type="date" id="p_d" value="${ymd()}"></label><label class="f">입금자명<input id="p_p" placeholder="통장에 찍힌 이름"></label></div>
+        <button class="btn">입금 완료 알리기</button></form></div>
+    <div class="card"><h2 style="margin-bottom:8px">입금 계좌 · 거래 기준</h2>${bank ? `<div style="font-size:15px;font-weight:800">${esc(bank)}</div><div class="sub" style="margin-bottom:10px">지점 합계를 한 번에 보내셔도 돼요</div>` : ''}
+      <div class="terms">${[['월 마감', setting('terms_close')], ['판매 입력', setting('terms_settle')], ['계산서', setting('terms_invoice')], ['입금', setting('terms_pay')], ['시오레 담당', setting('contact')]].filter(x => x[1]).map(([k, v]) => `<div><span>${k}</span>${esc(v)}</div>`).join('')}</div></div>
+  </div>
+  <div class="card"><h2 style="margin-bottom:8px">알린 입금 내역</h2>${payTable(S.payments, false)}</div>`;
+}
+function bindSettle() {
+  $('#pmon').onchange = e => { S.f.pm = e.target.value; render(); };
+  $('#p_a').oninput = e => { const v = e.target.value.replace(/\D/g, ''); e.target.value = v ? Number(v).toLocaleString('ko-KR') : ''; };
+  $('#pf').onsubmit = async e => {
+    e.preventDefault();
+    const amount = Number($('#p_a').value.replace(/\D/g, ''));
+    if (!amount) return toast('보낸 금액을 넣어 주세요');
+    await act('addPayment', { month: $('#p_m').value, amount, date: $('#p_d').value, payer: $('#p_p').value.trim(), branchId: isAll() ? '' : S.me.scope }, '입금 완료를 알렸어요. 시오레가 확인할게요');
+  };
+}
+
+/* ---------- partner pages ---------- */
+function salesTable(list) {
+  if (!list.length) return '<div class="empty">아직 입력한 판매가 없어요</div>';
+  return `<div class="tbl-wrap"><table class="resp"><thead><tr><th>월</th><th>지점</th><th>품목</th><th class="n">판매 수량</th><th class="n">정산 금액</th><th>상태</th><th>입력</th></tr></thead><tbody>
+    ${list.map(s => `<tr><td data-l="월"><b>${esc(s.month)}</b></td><td data-l="지점">${esc(s.branchName)}</td><td class="full" data-l="품목">${itemsLine(s.items) || '<span class="muted">판매 없음</span>'}</td><td class="n" data-l="판매 수량">${won(s.qty)}</td><td class="n" data-l="정산 금액">₩${won(s.status === '확정' ? (s.confirmedAmount || s.amount) : s.amount)}</td><td data-l="상태">${pill(s.status)}</td><td data-l="입력">${fmtDT(s.updatedAt)}</td></tr>`).join('')}
+  </tbody></table></div>`;
 }
 function payTable(list, admin) {
   if (!list.length) return '<div class="empty">입금 내역이 없어요</div>';
@@ -536,16 +700,6 @@ function payTable(list, admin) {
       ${admin ? `<td data-l=""><div class="row" style="gap:6px;justify-content:flex-end">${p.status !== '확인' ? `<button class="btn sm" data-pok="${esc(p.payId)}">확인</button>` : ''}${p.status !== '불일치' ? `<button class="btn sec sm" data-pbad="${esc(p.payId)}">불일치</button>` : ''}</div></td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
 }
-function bindSettle() {
-  $('#p_a').oninput = e => { const v = e.target.value.replace(/\D/g, ''); e.target.value = v ? Number(v).toLocaleString('ko-KR') : ''; };
-  $('#pf').onsubmit = async e => {
-    e.preventDefault();
-    const amount = Number($('#p_a').value.replace(/\D/g, ''));
-    if (!amount) return toast('입금액을 넣어 주세요');
-    await act('addPayment', { month: $('#p_m').value, amount, date: $('#p_d').value, payer: $('#p_p').value.trim(), branchId: isAll() ? '' : S.me.scope }, '입금을 등록했어요. 시오레 담당자가 확인할게요');
-  };
-}
-
 function infoView() {
   const ps = products();
   return `<div class="head"><div><div class="eyebrow">TERMS</div><h1>거래 안내</h1></div></div>
@@ -593,24 +747,6 @@ function bindMe() {
 }
 
 /* ---------- admin pages ---------- */
-function adminHome() {
-  const cm = ym();
-  const waitO = S.orders.filter(o => o.status === '접수대기').length;
-  const waitU = S.users.filter(u => u.status === 'pending').length;
-  const shippedM = S.orders.filter(o => STOCKED(o) && monthOf(o.shipDate || o.stockDate || o.updatedAt) === cm).reduce((a, o) => a + Number(o.qty || 0), 0);
-  const waitP = S.payments.filter(p => p.status === '확인대기');
-  return `${welcome('무드컬렉트 전 지점의 발주·출고·판매·정산을 한눈에 봐요.')}
-  <div class="grid g4" style="margin-bottom:14px">
-    <div class="card kpi wa" data-goto="aorders" style="cursor:pointer"><div class="l">처리할 발주</div><div class="v">${waitO}건</div><div class="s">접수대기</div></div>
-    <div class="card kpi br" data-goto="members" style="cursor:pointer"><div class="l">가입 승인 대기</div><div class="v">${waitU}명</div><div class="s">회원 관리</div></div>
-    <div class="card kpi bl"><div class="l">이번 달 출고 수량</div><div class="v">${won(shippedM)}</div><div class="s">${cm}</div></div>
-    <div class="card kpi ok" data-goto="apay" style="cursor:pointer"><div class="l">입금 확인 대기</div><div class="v">${waitP.length}건</div><div class="s">₩${won(waitP.reduce((a, p) => a + Number(p.amount || 0), 0))}</div></div>
-  </div>
-  <div class="card" style="margin-bottom:14px"><h2 style="margin-bottom:8px">지점별 현황</h2>${branchTable(branches())}</div>
-  <div class="card" style="margin-bottom:14px"><div class="row" style="margin-bottom:8px"><h2>제품별 예상 재고</h2><span class="sp"></span><button class="btn sec sm" data-goto="aorders">출고 등록</button></div>${stockTable(branches())}</div>
-  <div class="card"><div class="row" style="margin-bottom:8px"><h2>최근 발주</h2><span class="sp"></span><button class="btn sec sm" data-goto="aorders">발주 처리</button></div>${ordersTable(S.orders.slice(0, 6))}</div>`;
-}
-
 function adminOrders() {
   const f = S.f.aof || 'wait';
   const list = S.orders.filter(o => f === 'all' || (f === 'wait' ? o.status === '접수대기' : f === 'prog' ? ['접수완료', '승인', '출고완료'].includes(o.status) : f === 'done' ? o.status === '배송완료' : ['취소', '반려'].includes(o.status)));
